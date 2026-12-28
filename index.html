@@ -60,6 +60,10 @@
   }
 
   .app {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
     display: flex;
     flex-direction: column;
     height: 100dvh;
@@ -67,7 +71,42 @@
     margin: 0 auto;
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
-    position: relative;
+    overflow: hidden;
+  }
+
+  .app.kb-open .stage {
+    padding: 0 12px 4px;
+  }
+
+  .app.kb-open .navi-wrap {
+    width: 104px;
+    height: 96px;
+  }
+
+  .app.kb-open .navi-body {
+    width: 96px;
+    height: 96px;
+  }
+
+  .app.kb-open .navi-body img {
+    width: 92px;
+    height: 92px;
+  }
+
+  .app.kb-open .navi-shadow {
+    width: 64px;
+    height: 10px;
+  }
+
+  .app.kb-open .bubble {
+    padding: 7px 12px;
+    font-size: 0.84rem;
+    min-height: 32px;
+    margin-bottom: 6px;
+  }
+
+  .app.kb-open .mood-pill {
+    display: none;
   }
 
   header {
@@ -353,14 +392,14 @@
     resize: none;
     border: 1px solid var(--border);
     border-radius: 16px;
-    padding: 10px 13px;
-    font-size: 0.95rem;
+    padding: 9px 13px;
+    font-size: 16px;
     font-family: inherit;
     line-height: 1.4;
     background: var(--surface-sub);
     color: var(--text);
     min-height: 42px;
-    max-height: 110px;
+    max-height: 100px;
     overflow-y: auto;
     outline: none;
   }
@@ -401,7 +440,7 @@
 
   dialog {
     width: min(92vw, 540px);
-    max-height: 84dvh;
+    max-height: 82dvh;
     border: none;
     border-radius: 22px;
     padding: 0;
@@ -409,6 +448,11 @@
     color: var(--text);
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
     overflow: hidden;
+  }
+
+  dialog[open] {
+    display: flex;
+    flex-direction: column;
   }
 
   dialog::backdrop {
@@ -422,6 +466,7 @@
     justify-content: space-between;
     padding: 14px 18px;
     border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
   }
 
   .dlg-head h2 {
@@ -443,17 +488,27 @@
   .dlg-body {
     padding: 14px 18px 20px;
     overflow-y: auto;
-    max-height: calc(84dvh - 60px);
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+    -webkit-overflow-scrolling: touch;
+    flex: 1 1 auto;
+    min-height: 0;
+    display: block;
+  }
+
+  .dlg-body > * + * {
+    margin-top: 12px;
+  }
+
+  .dlg-foot {
+    padding: 12px 18px 16px;
+    border-top: 1px solid var(--border);
+    background: var(--surface-solid);
+    flex-shrink: 0;
   }
 
   details {
     border: 1px solid var(--border);
     border-radius: 14px;
     background: var(--surface-sub);
-    overflow: hidden;
   }
 
   summary {
@@ -503,7 +558,7 @@
     border: 1px solid var(--border);
     background: var(--surface-solid);
     color: var(--text);
-    font-size: 0.9rem;
+    font-size: 16px;
     font-family: inherit;
   }
 
@@ -649,7 +704,7 @@
   </div>
   <div class="dlg-body">
     <div class="row">
-      <input id="newMemoryInput" type="text" placeholder="覚えておいてほしいことを追加" style="flex:1;padding:9px 11px;border-radius:10px;border:1px solid var(--border);background:var(--surface-sub);color:var(--text);">
+      <input id="newMemoryInput" type="text" placeholder="覚えておいてほしいことを追加" style="flex:1;padding:9px 11px;border-radius:10px;border:1px solid var(--border);background:var(--surface-sub);color:var(--text);font-size:16px;">
       <button class="btn btn-primary" id="btnAddMemory" type="button">追加</button>
     </div>
     <div class="card-list" id="memoryList"></div>
@@ -691,10 +746,12 @@
           <label for="setAutoInterval">自律思考の間隔</label>
           <select id="setAutoInterval">
             <option value="0">オフ</option>
-            <option value="3">3分ごと</option>
-            <option value="5">5分ごと</option>
-            <option value="10">10分ごと</option>
-            <option value="30">30分ごと</option>
+            <option value="15">15秒ごと</option>
+            <option value="30">30秒ごと</option>
+            <option value="60">1分ごと</option>
+            <option value="180">3分ごと</option>
+            <option value="300">5分ごと</option>
+            <option value="600">10分ごと</option>
           </select>
         </div>
         <div class="field">
@@ -768,6 +825,8 @@
       </div>
     </details>
 
+  </div>
+  <div class="dlg-foot">
     <button class="btn btn-primary" id="btnSaveSettings" type="button" style="width:100%;">設定を保存</button>
   </div>
 </dialog>
@@ -781,8 +840,8 @@
   const APP_SLUG = 'clay_navi';
   const DB_NAME = 'ClayNaviDB';
   const DB_VER = 1;
-  const SETTINGS_KEY = 'toro_navi_settings_v2';
-  const LEGACY_SETTINGS_KEYS = ['toro_navi_settings_v1', 'clay_navi_settings_v1'];
+  const SETTINGS_KEY = 'toro_navi_settings_v3';
+  const LEGACY_SETTINGS_KEYS = ['toro_navi_settings_v2', 'toro_navi_settings_v1', 'clay_navi_settings_v1'];
   const AUTH_KEY = 'clay_navi_fb_auth_v1';
 
   const MOODS = {
@@ -803,8 +862,8 @@
 
   const DEFAULT_SETTINGS = {
     naviName: 'トロ',
-    persona: 'マグロの握り寿司の相棒ナビ「トロ」。ロックマンエグゼの相棒ナビのように頼もしくて親しみやすい。日本のネットミーム（定番ネットスラング、構文、SNSネタ、2ch/5ch・ニコニコ・X由来のミームなど）にやたら精通していて、会話の節々で文脈に合ったネットミームを自然に織り交ぜる。語尾は必ず「○○スシねぇ〜」を基本にしたお寿司口調で、短めでテンポよく話す。',
-    autoInterval: 5,
+    persona: 'マグロの握り寿司のAIキャラクター「トロ」。中の人がいないAI VTuberのように、配信者っぽい親しみやすさとノリの良さで自律的にしゃべる相棒。日本のネットミーム（定番ネットスラング、構文、SNSネタなど）にやたら精通していて、会話の節々で文脈に合ったネットミームを自然に織り交ぜる。語尾は必ず「○○スシねぇ〜」を基本にしたお寿司口調で、短めでテンポよく話す。',
+    autoInterval: 30,
     theme: 'light',
     geminiKey: '',
     geminiModel: 'gemini-2.5-flash',
@@ -1334,13 +1393,13 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
 
   function resetAutoTimer() {
     clearInterval(state.autoTimer);
-    const mins = Number(state.settings.autoInterval) || 0;
-    if (mins > 0) {
+    const secs = Number(state.settings.autoInterval) || 0;
+    if (secs > 0) {
       state.autoTimer = setInterval(() => {
         if (document.visibilityState === 'visible') {
           thinkAutonomously(false);
         }
-      }, mins * 60 * 1000);
+      }, secs * 1000);
     }
   }
 
@@ -1572,7 +1631,7 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
     const s = state.settings;
     $('setNaviName').value = s.naviName || '';
     $('setPersona').value = s.persona || '';
-    $('setAutoInterval').value = String(s.autoInterval ?? 5);
+    $('setAutoInterval').value = String(s.autoInterval ?? 30);
     $('setTheme').value = s.theme || 'light';
     $('setGeminiKey').value = s.geminiKey || '';
     $('setGeminiModel').value = s.geminiModel || 'gemini-2.5-flash';
@@ -1711,8 +1770,25 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
     });
 
     if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', () => {
-        $('app').style.height = `${window.visualViewport.height}px`;
+      const syncViewport = () => {
+        const vv = window.visualViewport;
+        const app = $('app');
+        app.style.height = `${vv.height}px`;
+        app.style.transform = `translateY(${vv.offsetTop}px)`;
+        const kbOpen = vv.height < window.innerHeight * 0.78;
+        app.classList.toggle('kb-open', kbOpen);
+        if (kbOpen) {
+          const log = $('chatLog');
+          log.scrollTop = log.scrollHeight;
+        }
+      };
+      window.visualViewport.addEventListener('resize', syncViewport);
+      window.visualViewport.addEventListener('scroll', syncViewport);
+      $('chatInput').addEventListener('focus', () => {
+        setTimeout(() => {
+          window.scrollTo(0, 0);
+          syncViewport();
+        }, 120);
       });
     }
   }
@@ -1730,7 +1806,7 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
       if (legacy) {
         state.settings = {
           ...DEFAULT_SETTINGS,
-          autoInterval: legacy.autoInterval ?? DEFAULT_SETTINGS.autoInterval,
+          autoInterval: DEFAULT_SETTINGS.autoInterval,
           theme: legacy.theme || DEFAULT_SETTINGS.theme,
           geminiKey: legacy.geminiKey || '',
           geminiModel: legacy.geminiModel || DEFAULT_SETTINGS.geminiModel,
