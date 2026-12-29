@@ -1976,7 +1976,8 @@
 上記の「性格・口調」の設定に自然に従って返答してください。
 必ず以下のJSON形式のみで返答してください。
 {
-  "reply": "ユーザーへの返答（1〜3文で簡潔に）",
+  "reply": "画面に表示するユーザーへの返答（1〜3文で簡潔に）",
+  "reading": "replyを音声読み上げ用に整形したテキスト。誤読されやすい漢字・ネットスラング・固有名詞・当て字・英単語だけをひらがなやカタカナに開き、自然な日本語として正しく読まれるようにする",
   "mood": "normal | happy | thinking | sleepy | surprised のいずれか",
   "new_memories": ["今後も覚えておくべきユーザーの好み・予定・事実があれば短い文で配列に入れる。なければ空配列"]
 }`;
@@ -1984,6 +1985,7 @@
     try {
       const res = await callGemini(sys, `${buildContextBlock()}\n\n【今回のユーザー発言】\n${text.trim()}`);
       const reply = res.reply || '……ちょっと考えがまとまらなかったスシねぇ〜。';
+      const reading = String(res.reading || '').trim() || reply;
       const mood = MOODS[res.mood] ? res.mood : 'normal';
 
       state.messages.push({ id: Date.now() + 1, role: 'navi', text: reply, ts: Date.now() });
@@ -1995,7 +1997,7 @@
       renderChat();
       setStatus('online');
       syncPushSafe();
-      speakText(reply, () => {
+      speakText(reading, () => {
         if (state.liveMode) resumeVadListening(400);
       });
     } catch (err) {
@@ -2030,7 +2032,8 @@
 必ず以下のJSON形式のみで返答してください。
 {
   "transcript": "ユーザーの音声を文字起こしした日本語テキスト（発話がなければ空文字）",
-  "reply": "ユーザーへの返答（1〜3文で簡潔に）",
+  "reply": "画面に表示するユーザーへの返答（1〜3文で簡潔に）",
+  "reading": "replyを音声読み上げ用に整形したテキスト。誤読されやすい漢字・ネットスラング・固有名詞・当て字・英単語だけをひらがなやカタカナに開き、自然な日本語として正しく読まれるようにする",
   "mood": "normal | happy | thinking | sleepy | surprised のいずれか",
   "new_memories": ["今後も覚えておくべきユーザーの好み・予定・事実があれば短い文で配列に入れる。なければ空配列"]
 }`;
@@ -2060,6 +2063,7 @@
 
       state.messages.push({ id: Date.now(), role: 'user', text: transcript, ts: Date.now() });
       const reply = res.reply || '……ちょっと考えがまとまらなかったスシねぇ〜。';
+      const reading = String(res.reading || '').trim() || reply;
       const mood = MOODS[res.mood] ? res.mood : 'normal';
       state.messages.push({ id: Date.now() + 1, role: 'navi', text: reply, ts: Date.now() });
       if (state.messages.length > 200) state.messages = state.messages.slice(-200);
@@ -2071,7 +2075,7 @@
       renderChat();
       setStatus('online');
       syncPushSafe();
-      speakText(reply, () => {
+      speakText(reading, () => {
         if (state.liveMode) resumeVadListening(400);
       });
     } catch (err) {
@@ -2107,7 +2111,8 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
 必ず以下のJSON形式のみで返答してください。
 {
   "thought": "内心の思考プロセス（1〜2文）",
-  "utterance": "ユーザーへ話しかける短い一言（1〜2文）",
+  "utterance": "画面に表示するユーザーへ話しかける短い一言（1〜2文）",
+  "reading": "utteranceを音声読み上げ用に整形したテキスト。誤読されやすい漢字・ネットスラング・固有名詞・当て字・英単語だけをひらがなやカタカナに開き、自然な日本語として正しく読まれるようにする",
   "mood": "normal | happy | thinking | sleepy | surprised のいずれか",
   "new_memories": []
 }`;
@@ -2116,6 +2121,7 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
       const res = await callGemini(sys, `${buildContextBlock()}\n\n今はユーザーからの入力待ちです。自律的に思考してください。`);
       const thought = res.thought || '今の状況をぼんやり考えている。';
       const utterance = res.utterance || '……ふと気になったんだけど、調子はどうスシねぇ〜？';
+      const reading = String(res.reading || '').trim() || utterance;
       const mood = MOODS[res.mood] ? res.mood : 'normal';
 
       state.thoughts.push({ id: Date.now(), thought, utterance, mood, ts: Date.now() });
@@ -2129,7 +2135,7 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
 
       setMood(mood);
       setBubble(utterance);
-      speakText(utterance);
+      speakText(reading);
       renderChat();
       renderThoughts();
       setStatus('online');
