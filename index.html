@@ -1035,7 +1035,9 @@
       div.appendChild(meta);
       log.appendChild(div);
     }
-    log.scrollTop = log.scrollHeight;
+    requestAnimationFrame(() => {
+      log.scrollTop = log.scrollHeight;
+    });
   }
 
   function renderMemories() {
@@ -1431,8 +1433,19 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
         returnSecureToken: true
       })
     });
-    if (!res.ok) throw new Error(`Auth HTTP ${res.status}`);
-    const d = await res.json();
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const code = d?.error?.message || `HTTP ${res.status}`;
+      const jpMap = {
+        INVALID_LOGIN_CREDENTIALS: 'メールかパスワードが違います',
+        INVALID_PASSWORD: 'パスワードが違います',
+        EMAIL_NOT_FOUND: '未登録のメールアドレスです',
+        INVALID_EMAIL: 'メール形式が正しくありません',
+        API_KEY_INVALID: 'Web API Keyが正しくありません',
+        OPERATION_NOT_ALLOWED: 'メール/パスワード認証が無効です'
+      };
+      throw new Error(jpMap[code] || `Auth ${code}`);
+    }
     const auth = {
       idToken: d.idToken,
       refreshToken: d.refreshToken,
@@ -1701,6 +1714,7 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
       const text = input.value;
       if (!text.trim()) return;
       input.value = '';
+      input.blur();
       sendMessage(text);
     });
 
@@ -1824,18 +1838,19 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
     });
 
     let inputFocused = false;
+    const scrollChatBottom = () => {
+      const log = $('chatLog');
+      if (log) log.scrollTop = log.scrollHeight;
+    };
     const syncViewport = () => {
       const app = $('app');
       if (window.visualViewport) {
         const vv = window.visualViewport;
         app.style.height = `${vv.height}px`;
-        app.style.transform = `translateY(${vv.offsetTop}px)`;
+        app.style.top = `${vv.offsetTop}px`;
       }
       app.classList.toggle('kb-open', inputFocused);
-      if (inputFocused) {
-        const log = $('chatLog');
-        log.scrollTop = log.scrollHeight;
-      }
+      requestAnimationFrame(scrollChatBottom);
     };
 
     $('chatInput').addEventListener('focus', () => {
@@ -1849,10 +1864,11 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
 
     $('chatInput').addEventListener('blur', () => {
       inputFocused = false;
+      syncViewport();
       setTimeout(() => {
         window.scrollTo(0, 0);
         syncViewport();
-      }, 120);
+      }, 180);
     });
 
     if (window.visualViewport) {
