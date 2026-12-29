@@ -1563,16 +1563,12 @@
     updateMicUI();
   }
 
-  function stopLiveMode() {
-    state.liveMode = false;
-    state.listening = false;
-    clearTimeout(state.restartTimer);
+  function releaseMicPipeline() {
     if (state.vadRaf) {
       cancelAnimationFrame(state.vadRaf);
       state.vadRaf = null;
     }
     abortActiveRecorder();
-    stopSpeaking();
     if (state.mediaStream) {
       state.mediaStream.getTracks().forEach((tr) => { try { tr.stop(); } catch {} });
       state.mediaStream = null;
@@ -1584,6 +1580,39 @@
     }
     const vu = $('vuFill');
     if (vu) { vu.style.width = '0%'; vu.classList.remove('active'); }
+  }
+
+  async function openMicPipeline() {
+    releaseMicPipeline();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
+    });
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AC();
+    if (ctx.state === 'suspended') {
+      try { await ctx.resume(); } catch {}
+    }
+    const src = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    src.connect(analyser);
+
+    state.mediaStream = stream;
+    state.audioCtx = ctx;
+    state.analyser = analyser;
+    state.noiseFloor = 0.012;
+  }
+
+  function stopLiveMode() {
+    state.liveMode = false;
+    state.listening = false;
+    clearTimeout(state.restartTimer);
+    releaseMicPipeline();
+    stopSpeaking();
     $('chatInput').placeholder = 'メッセージを入力…';
     updateMicUI();
   }
@@ -1645,6 +1674,8 @@
         resumeVadListening(200);
         return;
       }
+      // Release mic before Gemini response + speechSynthesis so iOS audio session doesn't mute the mic
+      releaseMicPipeline();
       try {
         const b64 = await blobToBase64(blob);
         await sendAudioMessage(b64, rawType);
@@ -1662,21 +1693,39 @@
     }
   }
 
-  function resumeVadListening(delayMs = 350) {
+  function resumeVadListening(delayMs = 450) {
     clearTimeout(state.restartTimer);
     if (!state.liveMode) return;
-    state.restartTimer = setTimeout(() => {
+    setLiveStatus('マイク準備中…');
+    state.restartTimer = setTimeout(async () => {
       if (!state.liveMode || state.busy || state.speaking) return;
-      if (state.audioCtx && state.audioCtx.state === 'suspended') {
-        state.audioCtx.resume().catch(() => {});
+      try {
+        const track = state.mediaStream && state.mediaStream.getAudioTracks()[0];
+        const needsReopen = !state.mediaStream || !state.audioCtx || !state.analyser
+          || !track || track.readyState !== 'live' || track.muted
+          || state.audioCtx.state !== 'running';
+        if (needsReopen) {
+          await openMicPipeline();
+        }
+        if (!state.liveMode || state.busy || state.speaking) return;
+        state.listening = true;
+        setLiveStatus('話しかけてね…');
+        updateMicUI();
+        startVadLoop();
+      } catch {
+        if (!state.liveMode) return;
+        state.listening = false;
+        setLiveStatus('🎤を押し直して再開');
+        updateMicUI();
       }
-      state.listening = true;
-      setLiveStatus('話しかけてね…');
-      updateMicUI();
     }, delayMs);
   }
 
   function startVadLoop() {
+    if (state.vadRaf) {
+      cancelAnimationFrame(state.vadRaf);
+      state.vadRaf = null;
+    }
     if (!state.analyser) return;
     const buf = new Uint8Array(state.analyser.fftSize);
     const loop = () => {
@@ -1697,7 +1746,6 @@
       }
       const rms = Math.sqrt(sum / buf.length);
 
-      // Slowly adapt ambient noise floor when not recording
       if (!state.recording) {
         state.noiseFloor = state.noiseFloor * 0.96 + Math.min(rms, 0.04) * 0.04;
       }
@@ -1748,25 +1796,7 @@
     unlockSpeechSynthesis();
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        }
-      });
-      const AC = window.AudioContext || window.webkitAudioContext;
-      const ctx = new AC();
-      if (ctx.state === 'suspended') await ctx.resume();
-      const src = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 1024;
-      src.connect(analyser);
-
-      state.mediaStream = stream;
-      state.audioCtx = ctx;
-      state.analyser = analyser;
-      state.noiseFloor = 0.012;
+      await openMicPipeline();
       state.liveMode = true;
       state.listening = true;
       $('chatInput').placeholder = '連続会話中…';
