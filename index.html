@@ -74,11 +74,61 @@
   }
 
   .app.kb-open .stage {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 10px;
+    padding: 0 14px 6px;
+  }
+
+  .app.kb-open .navi-wrap {
+    width: 62px;
+    height: 62px;
+    flex-shrink: 0;
+    order: -1;
+  }
+
+  .app.kb-open .navi-body {
+    width: 60px;
+    height: 60px;
+  }
+
+  .app.kb-open .navi-body img {
+    width: 58px;
+    height: 58px;
+    filter: drop-shadow(0 4px 8px rgba(0, 40, 34, 0.28));
+  }
+
+  .app.kb-open .navi-shadow,
+  .app.kb-open .mood-pill {
     display: none;
   }
 
+  .app.kb-open .bubble {
+    margin-bottom: 0;
+    padding: 6px 11px;
+    font-size: 0.78rem;
+    line-height: 1.35;
+    text-align: left;
+    min-width: 0;
+    min-height: 0;
+    max-width: none;
+    flex: 1;
+    max-height: 54px;
+    overflow-y: auto;
+  }
+
+  .app.kb-open .bubble::after {
+    bottom: auto;
+    top: 50%;
+    left: -7px;
+    transform: translateY(-50%);
+    border-width: 6px 8px 6px 0;
+    border-color: transparent var(--bubble-bg) transparent transparent;
+  }
+
   .app.kb-open .chat-panel {
-    border-radius: 16px 16px 0 0;
+    border-radius: 18px 18px 0 0;
   }
 
   .app.kb-open .input-bar {
@@ -163,6 +213,10 @@
 
   .icon-btn:hover { background: rgba(255, 255, 255, 0.26); }
   .icon-btn:active { transform: scale(0.95); }
+  .icon-btn.active {
+    background: rgba(105, 240, 174, 0.28);
+    border-color: rgba(105, 240, 174, 0.65);
+  }
 
   .stage {
     flex: 0 0 auto;
@@ -412,6 +466,19 @@
   .btn-danger {
     background: #e57373;
     color: #fff;
+  }
+
+  .btn-mic {
+    padding: 10px 12px;
+    font-size: 1rem;
+    line-height: 1;
+  }
+
+  .btn-mic.listening {
+    background: #ef5350;
+    color: #fff;
+    border-color: #ef5350;
+    animation: pulse 1.1s infinite;
   }
 
   .preset-row {
@@ -673,6 +740,7 @@
       <span class="brand-name" id="naviTitle">トロ</span>
     </div>
     <div class="nav-actions">
+      <button class="icon-btn" id="btnVoiceToggle" type="button">音声</button>
       <button class="icon-btn" id="btnThink" type="button">思考</button>
       <button class="icon-btn" id="btnMemories" type="button">記憶</button>
       <button class="icon-btn" id="btnThoughts" type="button">ログ</button>
@@ -692,6 +760,7 @@
   <main class="chat-panel">
     <div class="chat-log" id="chatLog"></div>
     <form class="input-bar" id="chatForm">
+      <button class="btn btn-sub btn-mic" id="btnMic" type="button" aria-label="音声入力">🎤</button>
       <textarea id="chatInput" rows="1" placeholder="メッセージを入力…"></textarea>
       <button class="btn btn-primary" id="btnSend" type="submit">送信</button>
     </form>
@@ -780,6 +849,37 @@
             <button class="preset-chip" type="button" data-model="gemini-3.5-flash">3.5 Flash</button>
             <button class="preset-chip" type="button" data-model="gemini-3.8-flash">3.8 Flash</button>
           </div>
+        </div>
+      </div>
+    </details>
+
+    <details>
+      <summary>音声会話</summary>
+      <div class="sec-inner">
+        <div class="field">
+          <label for="setVoiceEnabled">音声読み上げ</label>
+          <select id="setVoiceEnabled">
+            <option value="true">オン</option>
+            <option value="false">オフ</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="setVoiceAutoSend">音声入力後に自動送信</label>
+          <select id="setVoiceAutoSend">
+            <option value="true">オン</option>
+            <option value="false">オフ</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="setVoicePitch">声の高さ（<span id="valVoicePitch">1.25</span>）</label>
+          <input id="setVoicePitch" type="range" min="0.7" max="1.6" step="0.05" value="1.25">
+        </div>
+        <div class="field">
+          <label for="setVoiceRate">話す速さ（<span id="valVoiceRate">1.1</span>）</label>
+          <input id="setVoiceRate" type="range" min="0.8" max="1.5" step="0.05" value="1.1">
+        </div>
+        <div class="row">
+          <button class="btn btn-sub" id="btnVoiceTest" type="button">声のテスト</button>
         </div>
       </div>
     </details>
@@ -881,7 +981,11 @@
     fbApiKey: '',
     fbEmail: '',
     fbPassword: '',
-    fbAppSlug: 'clay_navi'
+    fbAppSlug: 'clay_navi',
+    voiceEnabled: true,
+    voiceAutoSend: true,
+    voicePitch: 1.25,
+    voiceRate: 1.1
   };
 
   let state = {
@@ -892,6 +996,9 @@
     avatars: {},
     currentMood: 'normal',
     busy: false,
+    inputFocused: false,
+    listening: false,
+    recognition: null,
     autoTimer: null,
     lastSyncAt: 0
   };
@@ -1241,6 +1348,111 @@
     });
   }
 
+  function updateVoiceToggleUI() {
+    const btn = $('btnVoiceToggle');
+    if (!btn) return;
+    const on = !!state.settings.voiceEnabled;
+    btn.classList.toggle('active', on);
+    btn.textContent = on ? '音声ON' : '音声';
+  }
+
+  function stopSpeaking() {
+    if ('speechSynthesis' in window) {
+      try { window.speechSynthesis.cancel(); } catch {}
+    }
+  }
+
+  function speakText(text) {
+    if (!state.settings.voiceEnabled || !text || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const uttr = new SpeechSynthesisUtterance(text);
+      uttr.lang = 'ja-JP';
+      uttr.pitch = Number(state.settings.voicePitch) || 1.25;
+      uttr.rate = Number(state.settings.voiceRate) || 1.1;
+      const voices = window.speechSynthesis.getVoices() || [];
+      const jaVoice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('ja'));
+      if (jaVoice) uttr.voice = jaVoice;
+      window.speechSynthesis.speak(uttr);
+    } catch {}
+  }
+
+  function stopMic() {
+    if (state.recognition) {
+      try { state.recognition.stop(); } catch {}
+    }
+    state.listening = false;
+    const btn = $('btnMic');
+    if (btn) btn.classList.remove('listening');
+  }
+
+  function toggleMic() {
+    if (state.listening) {
+      stopMic();
+      return;
+    }
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      showToast('このブラウザは音声入力に対応していません');
+      return;
+    }
+    stopSpeaking();
+    const rec = new SR();
+    rec.lang = 'ja-JP';
+    rec.interimResults = true;
+    rec.continuous = false;
+    state.recognition = rec;
+    state.listening = true;
+    $('btnMic').classList.add('listening');
+
+    let finalTranscript = '';
+    rec.onresult = (e) => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) {
+          finalTranscript += t;
+        } else {
+          interim += t;
+        }
+      }
+      $('chatInput').value = (finalTranscript + interim).trim();
+    };
+
+    rec.onerror = (e) => {
+      stopMic();
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        showToast('マイクの許可が必要です（HTTPS環境で確認してください）');
+      } else if (e.error !== 'no-speech' && e.error !== 'aborted') {
+        showToast(`音声入力エラー: ${e.error}`);
+      }
+    };
+
+    rec.onend = () => {
+      const wasListening = state.listening;
+      stopMic();
+      const text = $('chatInput').value.trim();
+      if (wasListening && text && state.settings.voiceAutoSend) {
+        $('chatInput').value = '';
+        sendMessage(text);
+      }
+    };
+
+    try {
+      rec.start();
+    } catch {
+      stopMic();
+      showToast('音声入力を開始できませんでした');
+    }
+  }
+
+  function isUserActive() {
+    if (state.busy || state.inputFocused || state.listening) return true;
+    if ($('chatInput').value.trim().length > 0) return true;
+    if ($('dlgSettings').open || $('dlgMemories').open || $('dlgThoughts').open) return true;
+    return false;
+  }
+
   async function callGemini(systemPrompt, userPrompt) {
     const key = cleanInput(state.settings.geminiKey);
     const model = cleanInput(state.settings.geminiModel) || 'gemini-3.5-flash-lite';
@@ -1332,6 +1544,7 @@
 
       setMood(mood);
       setBubble(reply);
+      speakText(reply);
       renderChat();
       setStatus('online');
       syncPushSafe();
@@ -1391,6 +1604,7 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
 
       setMood(mood);
       setBubble(utterance);
+      speakText(utterance);
       renderChat();
       renderThoughts();
       setStatus('online');
@@ -1409,7 +1623,7 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
     const secs = Number(state.settings.autoInterval) || 0;
     if (secs > 0) {
       state.autoTimer = setInterval(() => {
-        if (document.visibilityState === 'visible') {
+        if (document.visibilityState === 'visible' && !isUserActive()) {
           thinkAutonomously(false);
         }
       }, secs * 1000);
@@ -1678,6 +1892,12 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
     $('setFbEmail').value = s.fbEmail || '';
     $('setFbPassword').value = s.fbPassword || '';
     $('setFbAppSlug').value = s.fbAppSlug || APP_SLUG;
+    $('setVoiceEnabled').value = String(s.voiceEnabled !== false);
+    $('setVoiceAutoSend').value = String(s.voiceAutoSend !== false);
+    $('setVoicePitch').value = String(s.voicePitch ?? 1.25);
+    $('valVoicePitch').textContent = String(s.voicePitch ?? 1.25);
+    $('setVoiceRate').value = String(s.voiceRate ?? 1.1);
+    $('valVoiceRate').textContent = String(s.voiceRate ?? 1.1);
     updateModelPresetUI();
     renderAvatarGrid();
   }
@@ -1694,11 +1914,16 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
       fbApiKey: cleanInput($('setFbApiKey').value),
       fbEmail: cleanInput($('setFbEmail').value),
       fbPassword: cleanInput($('setFbPassword').value),
-      fbAppSlug: cleanInput($('setFbAppSlug').value).replace(/[^a-zA-Z0-9_-]/g, '') || APP_SLUG
+      fbAppSlug: cleanInput($('setFbAppSlug').value).replace(/[^a-zA-Z0-9_-]/g, '') || APP_SLUG,
+      voiceEnabled: $('setVoiceEnabled').value === 'true',
+      voiceAutoSend: $('setVoiceAutoSend').value === 'true',
+      voicePitch: Number($('setVoicePitch').value) || 1.25,
+      voiceRate: Number($('setVoiceRate').value) || 1.1
     };
     saveLocal(SETTINGS_KEY, state.settings);
     applyTheme();
     renderNavi();
+    updateVoiceToggleUI();
     resetAutoTimer();
     setStatus(state.settings.geminiKey ? 'online' : '');
   }
@@ -1739,7 +1964,39 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
         'おっと、急に押されて横転スシねぇ〜。'
       ];
       setMood('happy');
-      setBubble(taps[Math.floor(Math.random() * taps.length)]);
+      const line = taps[Math.floor(Math.random() * taps.length)];
+      setBubble(line);
+      speakText(line);
+    });
+
+    $('btnVoiceToggle').addEventListener('click', () => {
+      state.settings.voiceEnabled = !state.settings.voiceEnabled;
+      saveLocal(SETTINGS_KEY, state.settings);
+      updateVoiceToggleUI();
+      if (!state.settings.voiceEnabled) {
+        stopSpeaking();
+        showToast('音声読み上げをオフにしました');
+      } else {
+        speakText('音声オンにしたスシねぇ〜！');
+        showToast('音声読み上げをオンにしました');
+      }
+    });
+
+    $('btnMic').addEventListener('click', toggleMic);
+
+    $('setVoicePitch').addEventListener('input', (e) => {
+      $('valVoicePitch').textContent = e.target.value;
+    });
+    $('setVoiceRate').addEventListener('input', (e) => {
+      $('valVoiceRate').textContent = e.target.value;
+    });
+    $('btnVoiceTest').addEventListener('click', () => {
+      const prev = { ...state.settings };
+      state.settings.voiceEnabled = true;
+      state.settings.voicePitch = Number($('setVoicePitch').value) || 1.25;
+      state.settings.voiceRate = Number($('setVoiceRate').value) || 1.1;
+      speakText('やあ！トロの声はこんな感じスシねぇ〜！');
+      state.settings.voiceEnabled = prev.voiceEnabled;
     });
 
     $('btnThink').addEventListener('click', () => thinkAutonomously(true));
@@ -1837,7 +2094,6 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
       }
     });
 
-    let inputFocused = false;
     const scrollChatBottom = () => {
       const log = $('chatLog');
       if (log) log.scrollTop = log.scrollHeight;
@@ -1849,12 +2105,12 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
         app.style.height = `${vv.height}px`;
         app.style.top = `${vv.offsetTop}px`;
       }
-      app.classList.toggle('kb-open', inputFocused);
+      app.classList.toggle('kb-open', state.inputFocused);
       requestAnimationFrame(scrollChatBottom);
     };
 
     $('chatInput').addEventListener('focus', () => {
-      inputFocused = true;
+      state.inputFocused = true;
       syncViewport();
       setTimeout(() => {
         window.scrollTo(0, 0);
@@ -1863,7 +2119,7 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
     });
 
     $('chatInput').addEventListener('blur', () => {
-      inputFocused = false;
+      state.inputFocused = false;
       syncViewport();
       setTimeout(() => {
         window.scrollTo(0, 0);
@@ -1917,6 +2173,7 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
 
     renderNavi();
     renderChat();
+    updateVoiceToggleUI();
     bindEvents();
     resetAutoTimer();
     setStatus(state.settings.geminiKey ? 'online' : '');
