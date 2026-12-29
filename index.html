@@ -1178,7 +1178,6 @@
     currentRms: 0,
     vadRaf: null,
     restartTimer: null,
-    speakStartTimer: null,
     speakFallbackTimer: null,
     autoTimer: null,
     lastSyncAt: 0
@@ -1596,9 +1595,9 @@
   }
 
   function stopSpeaking() {
-    clearTimeout(state.speakStartTimer);
     clearTimeout(state.speakFallbackTimer);
     state.speaking = false;
+    updateNaviMotionClasses();
     if ('speechSynthesis' in window) {
       try {
         if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
@@ -1609,7 +1608,6 @@
   }
 
   function speakText(text, onDone) {
-    clearTimeout(state.speakStartTimer);
     clearTimeout(state.speakFallbackTimer);
     if (!state.settings.voiceEnabled || !text || !('speechSynthesis' in window)) {
       state.speaking = false;
@@ -1790,18 +1788,6 @@
     updateMicUI();
   }
 
-  function pauseMicPipeline() {
-    resetPcmBuffers();
-    if (state.mediaStream) {
-      state.mediaStream.getAudioTracks().forEach((tr) => { tr.enabled = false; });
-    }
-    if (state.audioCtx && state.audioCtx.state === 'running') {
-      state.audioCtx.suspend().catch(() => {});
-    }
-    const vu = $('vuFill');
-    if (vu) { vu.style.width = '0%'; vu.classList.remove('active'); }
-  }
-
   function releaseMicPipeline() {
     if (state.vadRaf) {
       cancelAnimationFrame(state.vadRaf);
@@ -1955,6 +1941,7 @@
     stopSpeaking();
     $('chatInput').placeholder = 'メッセージを入力…';
     updateMicUI();
+    updateNaviMotionClasses();
   }
 
   async function finishRecordingAndSend() {
@@ -1976,8 +1963,8 @@
     }
 
     setLiveStatus('音声を処理中…');
-    // Pause mic tracks & AudioContext without stopping stream so iOS does not re-prompt permission
-    pauseMicPipeline();
+    // Release mic before Gemini response + speechSynthesis so iOS Safari cleanly hands audio back
+    releaseMicPipeline();
 
     try {
       const merged = mergeFloat32(chunks, totalSamples);
@@ -1993,7 +1980,7 @@
     }
   }
 
-  function resumeVadListening(delayMs = 350) {
+  function resumeVadListening(delayMs = 450) {
     clearTimeout(state.restartTimer);
     if (!state.liveMode) return;
     setLiveStatus('マイク準備中…');
@@ -2001,12 +1988,10 @@
       if (!state.liveMode || state.busy || state.speaking) return;
       try {
         const track = state.mediaStream && state.mediaStream.getAudioTracks()[0];
-        if (track && track.readyState === 'live' && state.audioCtx && state.processor) {
-          track.enabled = true;
-          if (state.audioCtx.state === 'suspended') {
-            await state.audioCtx.resume();
-          }
-        } else {
+        const needsReopen = !state.mediaStream || !state.audioCtx || !state.processor
+          || !track || track.readyState !== 'live' || track.muted
+          || state.audioCtx.state !== 'running';
+        if (needsReopen) {
           await openMicPipeline();
         }
         if (!state.liveMode || state.busy || state.speaking) return;
@@ -2199,12 +2184,12 @@
       } else {
         setBubble(`通信エラーが出ちゃったスシねぇ〜 (${err.message})`);
       }
-    } finally {
-      state.busy = false;
-      $('btnSend').disabled = false;
       if (state.liveMode && !state.speaking) {
         resumeVadListening(600);
       }
+    } finally {
+      state.busy = false;
+      $('btnSend').disabled = false;
     }
   }
 
@@ -2241,6 +2226,7 @@
       if (!transcript) {
         setMood('normal');
         setStatus('online');
+        if (state.liveMode) resumeVadListening(450);
         return;
       }
 
@@ -2273,12 +2259,12 @@
       setStatus('error');
       setMood('surprised');
       setBubble(`音声の通信エラーが出ちゃったスシねぇ〜 (${err.message})`);
-    } finally {
-      state.busy = false;
-      $('btnSend').disabled = false;
       if (state.liveMode && !state.speaking) {
         resumeVadListening(450);
       }
+    } finally {
+      state.busy = false;
+      $('btnSend').disabled = false;
     }
   }
 
@@ -2738,6 +2724,8 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
       speakText('やあ！トロの声はこんな感じスシねぇ〜！');
       state.settings.voiceEnabled = prev.voiceEnabled;
       state.settings.voiceName = prev.voiceName;
+      state.settings.voicePitch = prev.voicePitch;
+      state.settings.voiceRate = prev.voiceRate;
     });
 
     $('btnThink').addEventListener('click', () => thinkAutonomously(true));
