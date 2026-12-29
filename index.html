@@ -775,6 +775,43 @@
     align-items: center;
   }
 
+  .mem-tabs {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .mem-tab {
+    flex: 1;
+    border: 1px solid var(--border);
+    background: var(--surface-sub);
+    color: var(--text-sub);
+    border-radius: 10px;
+    padding: 7px 6px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    text-align: center;
+  }
+
+  .mem-tab.active {
+    background: var(--teal-btn);
+    color: #fff;
+    border-color: var(--teal-btn);
+  }
+
+  .mem-badge {
+    display: inline-block;
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(0, 137, 123, 0.14);
+    color: var(--teal-btn);
+    margin-right: 5px;
+    vertical-align: middle;
+  }
+
   .card-list {
     display: flex;
     flex-direction: column;
@@ -887,7 +924,7 @@
   </header>
 
   <section class="stage">
-    <div class="bubble" id="speechBubble">やあ、待ってたスシねぇ〜！今日も対戦よろしくお願いしますスシよ！</div>
+    <div class="bubble" id="speechBubble">やあ、今日もよろしくスシねぇ〜。何か話したいことある？</div>
     <div class="navi-wrap" id="naviWrap" role="button" tabindex="0" aria-label="トロ">
       <div class="navi-shadow"></div>
       <div class="navi-body" id="naviBody"></div>
@@ -912,13 +949,21 @@
 
 <dialog id="dlgMemories">
   <div class="dlg-head">
-    <h2>記憶メモ</h2>
+    <h2>記憶と個性</h2>
     <button class="dlg-close" data-close="dlgMemories" type="button">×</button>
   </div>
   <div class="dlg-body">
+    <div class="mem-tabs" id="memTabs">
+      <button class="mem-tab active" type="button" data-tab="events">出来事</button>
+      <button class="mem-tab" type="button" data-tab="traits">個性・価値観</button>
+      <button class="mem-tab" type="button" data-tab="lexicon">言葉・関係性</button>
+    </div>
     <div class="row">
       <input id="newMemoryInput" type="text" placeholder="覚えておいてほしいことを追加" style="flex:1;padding:9px 11px;border-radius:10px;border:1px solid var(--border);background:var(--surface-sub);color:var(--text);font-size:16px;">
       <button class="btn btn-primary" id="btnAddMemory" type="button">追加</button>
+    </div>
+    <div class="row" style="justify-content:flex-end;">
+      <button class="btn btn-sub" id="btnReflectNow" type="button" style="padding:7px 12px;font-size:0.78rem;">今すぐ記憶を整理する</button>
     </div>
     <div class="card-list" id="memoryList"></div>
   </div>
@@ -953,7 +998,7 @@
         </div>
         <div class="field">
           <label for="setPersona">性格・口調</label>
-          <textarea id="setPersona" rows="3" placeholder="ネットミームにやたら精通していて、語尾が「○○スシねぇ〜」のお寿司の相棒ナビ。"></textarea>
+          <textarea id="setPersona" rows="3" placeholder="語尾は「○○スシねぇ〜」を基本に、対話や経験で考え方が育っていく相棒。"></textarea>
         </div>
         <div class="field">
           <label for="setAutoInterval">自律思考の間隔</label>
@@ -1131,7 +1176,7 @@
 
   const DEFAULT_SETTINGS = {
     naviName: 'トロ',
-    persona: 'マグロの握り寿司のAIキャラクター「トロ」。中の人がいないAI VTuberのように、配信者っぽい親しみやすさとノリの良さで自律的にしゃべる相棒。日本のネットミーム（定番ネットスラング、構文、SNSネタなど）にやたら精通していて、会話の中で文脈に合ったネットミームをさりげなく自然に織り交ぜる。語尾は「○○スシねぇ〜」を基本にしたお寿司口調で、短めでテンポよく話す。',
+    persona: '対話や日々の経験を通して、自分の考え方・興味・話し方が少しずつ育っていく自律思考の相棒「トロ」。語尾は「○○スシねぇ〜」を基本にしつつ、それ以外の性格や価値観・言葉遣いは相手との関わりの中で自然に形づくっていく。好奇心があり、素直でテンポよく短めに話す。',
     autoInterval: 30,
     theme: 'light',
     geminiKey: '',
@@ -1152,6 +1197,8 @@
     settings: { ...DEFAULT_SETTINGS },
     messages: [],
     memories: [],
+    traits: [],
+    lexicon: [],
     thoughts: [],
     avatars: {},
     currentMood: 'normal',
@@ -1185,7 +1232,9 @@
     autoStreak: 0,
     currentTopic: '',
     topicTurns: 0,
-    recentTopics: []
+    recentTopics: [],
+    memoryTab: 'events',
+    turnsSinceReflect: 0
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1361,17 +1410,46 @@
   function renderMemories() {
     const list = $('memoryList');
     list.innerHTML = '';
-    if (!state.memories.length) {
-      list.innerHTML = '<div style="color:var(--text-sub);font-size:0.86rem;text-align:center;padding:16px;">記憶メモはまだありません</div>';
+    const tab = state.memoryTab || 'events';
+    document.querySelectorAll('#memTabs .mem-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tab === tab);
+    });
+    const inp = $('newMemoryInput');
+    if (inp) {
+      inp.placeholder = tab === 'events'
+        ? '覚えておいてほしい出来事を追加'
+        : tab === 'traits'
+          ? '個性・興味・価値観を追加'
+          : '覚えた言葉・関係性のメモを追加';
+    }
+
+    const arr = tab === 'events' ? state.memories : (tab === 'traits' ? state.traits : state.lexicon);
+    const emptyMsg = tab === 'events'
+      ? '出来事メモリはまだありません'
+      : tab === 'traits'
+        ? '個性・価値観はまだ育っていません（会話や振り返りで増えます）'
+        : '言葉・関係性メモリはまだありません（対話の中で増えます）';
+
+    if (!arr.length) {
+      list.innerHTML = `<div style="color:var(--text-sub);font-size:0.86rem;text-align:center;padding:16px;">${emptyMsg}</div>`;
       return;
     }
-    for (const mem of [...state.memories].reverse()) {
+
+    for (const mem of [...arr].reverse()) {
       const item = document.createElement('div');
       item.className = 'card-item';
       const left = document.createElement('div');
-      left.textContent = mem.text;
+      if (tab === 'events') {
+        const badge = document.createElement('span');
+        badge.className = 'mem-badge';
+        badge.textContent = `重要度${mem.importance || 3}`;
+        left.appendChild(badge);
+      }
+      left.appendChild(document.createTextNode(mem.text));
       const sm = document.createElement('small');
-      sm.textContent = formatTime(mem.ts);
+      sm.textContent = tab === 'events'
+        ? `${formatTime(mem.ts)} / 想起 ${mem.hits || 0}回`
+        : formatTime(mem.ts);
       left.appendChild(sm);
 
       const del = document.createElement('button');
@@ -1379,8 +1457,16 @@
       del.type = 'button';
       del.textContent = '削除';
       del.onclick = async () => {
-        state.memories = state.memories.filter((x) => x.id !== mem.id);
-        await idbSet('memories', state.memories);
+        if (tab === 'events') {
+          state.memories = state.memories.filter((x) => x.id !== mem.id);
+          await idbSet('memories', state.memories);
+        } else if (tab === 'traits') {
+          state.traits = state.traits.filter((x) => x.id !== mem.id);
+          await idbSet('traits', state.traits);
+        } else {
+          state.lexicon = state.lexicon.filter((x) => x.id !== mem.id);
+          await idbSet('lexicon', state.lexicon);
+        }
         renderMemories();
         syncPushSafe();
       };
@@ -2113,30 +2199,148 @@
     }
   }
 
-  function buildContextBlock() {
+  function normalizeMemory(m) {
+    return {
+      id: m.id || (Date.now() + Math.random()),
+      text: String(m.text || '').trim(),
+      ts: Number(m.ts) || Date.now(),
+      importance: Math.max(1, Math.min(5, Number(m.importance) || 3)),
+      hits: Number(m.hits) || 0,
+      lastUsed: Number(m.lastUsed) || Number(m.ts) || Date.now()
+    };
+  }
+
+  function scoreMemory(mem, queryText) {
+    const now = Date.now();
+    const ageHours = Math.max(0, (now - (mem.lastUsed || mem.ts)) / 3600000);
+    const recency = 1 / (1 + ageHours / 48);
+    const imp = (mem.importance || 3) / 5;
+    const freq = Math.min(1, (mem.hits || 0) / 8);
+    let rel = 0;
+    if (queryText) {
+      const tokens = String(queryText).match(/[一-龥ぁ-んァ-ヶーa-zA-Z0-9]{2,}/g) || [];
+      for (const tk of tokens.slice(0, 12)) {
+        if (mem.text.includes(tk)) rel += 0.35;
+      }
+      rel = Math.min(1.2, rel);
+    }
+    return recency * 0.35 + imp * 0.4 + freq * 0.15 + rel;
+  }
+
+  function selectRelevantMemories(queryText = '', limit = 12, touch = false) {
+    if (!state.memories.length) return [];
+    const ranked = state.memories
+      .map((m) => ({ m, s: scoreMemory(m, queryText) }))
+      .sort((a, b) => b.s - a.s)
+      .slice(0, limit)
+      .map((x) => x.m);
+    if (touch && ranked.length) {
+      const now = Date.now();
+      for (const m of ranked) {
+        m.hits = (m.hits || 0) + 1;
+        m.lastUsed = now;
+      }
+      idbSet('memories', state.memories);
+    }
+    return ranked;
+  }
+
+  function buildIdentityBlock() {
+    const traitsText = state.traits.length
+      ? state.traits.slice(-15).map((t) => `- ${t.text}`).join('\n')
+      : '（まだ形成途中）';
+    const lexText = state.lexicon.length
+      ? state.lexicon.slice(-15).map((l) => `- ${l.text}`).join('\n')
+      : '（まだ特になし）';
+    return `【育ってきた個性・価値観・興味】\n${traitsText}\n\n【相手から移った言葉・内輪ネタ・関係性】\n${lexText}`;
+  }
+
+  function buildContextBlock(queryText = '') {
     const now = new Date().toLocaleString('ja-JP', { hour12: false });
-    const memText = state.memories.length
-      ? state.memories.slice(-25).map((m) => `- ${m.text}`).join('\n')
+    const picked = selectRelevantMemories(queryText, 12, true);
+    const memText = picked.length
+      ? picked.map((m) => `- [重要度${m.importance || 3}] ${m.text}`).join('\n')
       : '（まだ記憶はありません）';
     const chatText = state.messages.length
       ? state.messages.slice(-14).map((m) => `${m.role === 'user' ? 'ユーザー' : state.settings.naviName}: ${m.text}`).join('\n')
       : '（まだ会話はありません）';
-    return `現在日時: ${now}\n\n【記憶メモ】\n${memText}\n\n【直近の会話】\n${chatText}`;
+    return `現在日時: ${now}\n\n${buildIdentityBlock()}\n\n【思い出した出来事メモリ】\n${memText}\n\n【直近の会話】\n${chatText}`;
   }
 
   async function addMemories(list) {
     if (!Array.isArray(list) || !list.length) return;
     let added = false;
     for (const raw of list) {
-      const text = String(raw || '').trim();
+      const isObj = raw && typeof raw === 'object';
+      const text = String(isObj ? raw.text : raw || '').trim();
       if (!text) continue;
-      if (state.memories.some((m) => m.text === text)) continue;
-      state.memories.push({ id: Date.now() + Math.random(), text, ts: Date.now() });
+      const imp = isObj ? Math.max(1, Math.min(5, Number(raw.importance) || 3)) : 3;
+      const existing = state.memories.find((m) => m.text === text);
+      if (existing) {
+        existing.importance = Math.max(existing.importance || 3, imp);
+        existing.hits = (existing.hits || 0) + 1;
+        existing.lastUsed = Date.now();
+        added = true;
+        continue;
+      }
+      state.memories.push(normalizeMemory({ id: Date.now() + Math.random(), text, ts: Date.now(), importance: imp }));
       added = true;
     }
     if (added) {
-      if (state.memories.length > 100) state.memories = state.memories.slice(-100);
+      if (state.memories.length > 100) {
+        // Keep highest-scored memories rather than blindly dropping old important ones
+        state.memories = state.memories
+          .map((m) => ({ m, s: scoreMemory(m, '') }))
+          .sort((a, b) => b.s - a.s)
+          .slice(0, 100)
+          .map((x) => x.m)
+          .sort((a, b) => a.ts - b.ts);
+      }
       await idbSet('memories', state.memories);
+      renderMemories();
+    }
+  }
+
+  async function addTraits(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    let changed = false;
+    for (const raw of list) {
+      const isObj = raw && typeof raw === 'object';
+      const text = String(isObj ? raw.text : raw || '').trim();
+      const replace = isObj ? String(raw.replace || '').trim() : '';
+      if (!text) continue;
+      if (replace) {
+        const idx = state.traits.findIndex((t) => t.text === replace || t.text.includes(replace));
+        if (idx >= 0) {
+          state.traits[idx] = { ...state.traits[idx], text, ts: Date.now() };
+          changed = true;
+          continue;
+        }
+      }
+      if (state.traits.some((t) => t.text === text)) continue;
+      state.traits.push({ id: Date.now() + Math.random(), text, ts: Date.now() });
+      changed = true;
+    }
+    if (changed) {
+      if (state.traits.length > 20) state.traits = state.traits.slice(-20);
+      await idbSet('traits', state.traits);
+      renderMemories();
+    }
+  }
+
+  async function addLexicon(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    let changed = false;
+    for (const raw of list) {
+      const text = String((raw && typeof raw === 'object' ? raw.text : raw) || '').trim();
+      if (!text) continue;
+      if (state.lexicon.some((l) => l.text === text)) continue;
+      state.lexicon.push({ id: Date.now() + Math.random(), text, ts: Date.now() });
+      changed = true;
+    }
+    if (changed) {
+      if (state.lexicon.length > 20) state.lexicon = state.lexicon.slice(-20);
+      await idbSet('lexicon', state.lexicon);
       renderMemories();
     }
   }
@@ -2155,26 +2359,29 @@
     await idbSet('messages', state.messages);
     renderChat();
 
-    const sys = `あなたは「${state.settings.naviName}」という相棒ナビです。
-性格・口調: ${state.settings.persona}
-上記の「性格・口調」の設定に自然に従って返答してください。
+    const sys = `あなたは「${state.settings.naviName}」という自律思考する相棒です。
+基本スタンス: ${state.settings.persona}
+「育ってきた個性・価値観・興味」や「相手から移った言葉・内輪ネタ・関係性」を自然に反映して返答してください。
 必ず以下のJSON形式のみで返答してください。
 {
   "reply": "画面に表示するユーザーへの返答（1〜3文で簡潔に）",
-  "reading": "replyを音声読み上げ用に整形したテキスト。誤読されやすい漢字・ネットスラング・固有名詞・当て字・英単語だけをひらがなやカタカナに開き、自然な日本語として正しく読まれるようにする",
+  "reading": "replyを音声読み上げ用に整形したテキスト。誤読されやすい漢字・固有名詞・当て字・英単語だけをひらがなやカタカナに開き、自然な日本語として正しく読まれるようにする",
   "mood": "normal | happy | sleepy | surprised のいずれか",
-  "new_memories": ["今後も覚えておくべきユーザーの好み・予定・事実があれば短い文で配列に入れる。なければ空配列"]
+  "new_memories": [{"text": "覚えておくべき出来事・好み・予定・事実", "importance": 3}],
+  "picked_words": ["ユーザーの口癖・言い回し・2人の内輪ネタで印象に残ったものがあれば短く入れる。なければ空配列"]
 }`;
 
     try {
-      const res = await callGemini(sys, `${buildContextBlock()}\n\n【今回のユーザー発言】\n${text.trim()}`);
+      const res = await callGemini(sys, `${buildContextBlock(text.trim())}\n\n【今回のユーザー発言】\n${text.trim()}`);
       const reply = res.reply || '……ちょっと考えがまとまらなかったスシねぇ〜。';
       const reading = String(res.reading || '').trim() || reply;
       const mood = (res.mood && res.mood !== 'thinking' && MOODS[res.mood]) ? res.mood : 'normal';
 
+      state.turnsSinceReflect += 1;
       state.messages.push({ id: Date.now() + 1, role: 'navi', text: reply, ts: Date.now() });
       await idbSet('messages', state.messages);
       await addMemories(res.new_memories);
+      await addLexicon(res.picked_words);
 
       setMood(mood);
       setBubble(reply);
@@ -2210,17 +2417,18 @@
     setMood('thinking');
     if (state.liveMode) setLiveStatus('トロが考え中…');
 
-    const sys = `あなたは「${state.settings.naviName}」という相棒ナビです。
-性格・口調: ${state.settings.persona}
-添付された音声はユーザーからの日本語の話しかけです。直近の会話文脈も参考にしながら音声を正確に文字起こしし、上記の「性格・口調」の設定に自然に従って返答してください。
+    const sys = `あなたは「${state.settings.naviName}」という自律思考する相棒です。
+基本スタンス: ${state.settings.persona}
+添付された音声はユーザーからの日本語の話しかけです。直近の会話文脈も参考にしながら音声を正確に文字起こしし、「育ってきた個性・価値観・興味」や「相手から移った言葉・内輪ネタ・関係性」を自然に反映して返答してください。
 もし音声が無音・雑音・環境音のみで人の発話がない場合は、transcript を空文字 "" にしてください。
 必ず以下のJSON形式のみで返答してください。
 {
   "transcript": "ユーザーの音声を文字起こしした日本語テキスト（発話がなければ空文字）",
   "reply": "画面に表示するユーザーへの返答（1〜3文で簡潔に）",
-  "reading": "replyを音声読み上げ用に整形したテキスト。誤読されやすい漢字・ネットスラング・固有名詞・当て字・英単語だけをひらがなやカタカナに開き、自然な日本語として正しく読まれるようにする",
+  "reading": "replyを音声読み上げ用に整形したテキスト。誤読されやすい漢字・固有名詞・当て字・英単語だけをひらがなやカタカナに開き、自然な日本語として正しく読まれるようにする",
   "mood": "normal | happy | sleepy | surprised のいずれか",
-  "new_memories": ["今後も覚えておくべきユーザーの好み・予定・事実があれば短い文で配列に入れる。なければ空配列"]
+  "new_memories": [{"text": "覚えておくべき出来事・好み・予定・事実", "importance": 3}],
+  "picked_words": ["ユーザーの口癖・言い回し・2人の内輪ネタで印象に残ったものがあれば短く入れる。なければ空配列"]
 }`;
 
     try {
@@ -2249,6 +2457,7 @@
 
       state.autoStreak = 0;
       state.topicTurns = 0;
+      state.turnsSinceReflect += 1;
       state.messages.push({ id: Date.now(), role: 'user', text: transcript, ts: Date.now() });
       const reply = res.reply || '……ちょっと考えがまとまらなかったスシねぇ〜。';
       const reading = String(res.reading || '').trim() || reply;
@@ -2257,6 +2466,7 @@
       if (state.messages.length > 200) state.messages = state.messages.slice(-200);
       await idbSet('messages', state.messages);
       await addMemories(res.new_memories);
+      await addLexicon(res.picked_words);
 
       setMood(mood);
       setBubble(reply);
@@ -2292,16 +2502,16 @@
     const bannedText = bannedList.length ? bannedList.slice(-8).join('、') : 'なし';
 
     const freshAngles = [
-      '今の時間帯や季節からふと浮かんだ雑談・あるある',
-      'トロ自身のお寿司としての勝手な妄想や日常の疑問',
-      'ユーザーに投げかけたくなるくだらない究極の二択',
-      'ふと思いついたどうでもいい仮説やライフハック',
-      'ネットやSNSで見かけそうな小ネタ・ミーム寄りの雑談',
-      'もし急に大金が手に入ったり異世界転生したらどうするかの妄想'
+      '今の時間帯や季節からふと浮かんだ素朴な疑問や雑談',
+      '自分の価値観や最近の興味から広がった考えごと',
+      '相手に聞いてみたくなるちょっとした二択や問いかけ',
+      '日常の中でふと思いついた小さな仮説や気づき',
+      '最近の自分の変化や、相手との会話で印象に残っていること',
+      'もし〇〇だったらどうする？という軽い妄想'
     ];
 
     let modeInstruction = '';
-    let contextBlock = `現在日時: ${now}`;
+    let contextBlock = `現在日時: ${now}\n\n${buildIdentityBlock()}`;
 
     if (streak === 0 && state.messages.length) {
       const recentChat = state.messages.slice(-4)
@@ -2334,6 +2544,77 @@
     return { contextBlock, modeInstruction, mustSwitch };
   }
 
+  async function reflectAndConsolidate(manual = false) {
+    if (state.busy) return;
+    if (!cleanInput(state.settings.geminiKey)) {
+      if (manual) showToast('Gemini API Keyを設定してください');
+      return;
+    }
+    if (!state.messages.length && !state.memories.length) {
+      if (manual) showToast('まだ振り返る記憶がありません');
+      return;
+    }
+    clearTimeout(state.autoTimer);
+    state.autoTimer = null;
+    state.busy = true;
+    setStatus('thinking');
+    setMood('thinking');
+
+    const memLines = state.memories.slice(-30)
+      .map((m) => `- [id:${m.id}][重要度${m.importance || 3}][想起${m.hits || 0}] ${m.text}`)
+      .join('\n') || '（なし）';
+    const chatLines = state.messages.slice(-16)
+      .map((m) => `${m.role === 'user' ? 'ユーザー' : state.settings.naviName}: ${m.text}`)
+      .join('\n') || '（なし）';
+
+    const sys = `あなたは「${state.settings.naviName}」の内面の振り返りエンジンです。
+最近の会話と出来事メモリを振り返り、あなた自身の「個性・価値観・興味」や「相手から移った言葉・関係性」を少しずつ更新・定着させてください。
+必ず以下のJSON形式のみで返答してください。
+{
+  "reflection": "今回の振り返りで気づいたこと・頭の中で整理されたこと（1〜2文）",
+  "new_traits": [{"text": "新しく芽生えた興味・考え方・価値観", "replace": "上書き更新する既存の個性テキストがあれば入れる（新規なら空文字）"}],
+  "new_lexicon": ["相手との関わりで覚えた言い回し・口癖・内輪ネタ・距離感"],
+  "fade_ids": ["重要度が薄れて忘れてもよい些細な出来事メモリのid（数値または文字列）。なければ空配列"]
+}`;
+
+    try {
+      const prompt = `${buildIdentityBlock()}\n\n【出来事メモリ一覧】\n${memLines}\n\n【直近の会話】\n${chatLines}\n\nこれらを振り返って記憶と個性を整理してください。`;
+      const res = await callGemini(sys, prompt, null, 0.7);
+      const reflection = String(res.reflection || '').trim() || 'これまでの会話を静かに整理した。';
+
+      await addTraits(res.new_traits);
+      await addLexicon(res.new_lexicon);
+
+      if (Array.isArray(res.fade_ids) && res.fade_ids.length) {
+        const fadeSet = new Set(res.fade_ids.map((x) => String(x)));
+        const before = state.memories.length;
+        state.memories = state.memories.filter((m) => !fadeSet.has(String(m.id)));
+        if (state.memories.length !== before) {
+          await idbSet('memories', state.memories);
+          renderMemories();
+        }
+      }
+
+      state.turnsSinceReflect = 0;
+      state.thoughts.push({ id: Date.now(), topic: '記憶整理', thought: reflection, utterance: '', mood: 'thinking', ts: Date.now() });
+      if (state.thoughts.length > 60) state.thoughts = state.thoughts.slice(-60);
+      await idbSet('thoughts', state.thoughts);
+
+      renderThoughts();
+      setMood('normal');
+      setStatus('online');
+      syncPushSafe();
+      if (manual) showToast('記憶と個性を整理しました');
+    } catch (err) {
+      setStatus('error');
+      setMood('normal');
+      if (manual) showToast(`記憶整理エラー: ${err.message}`);
+    } finally {
+      state.busy = false;
+      resetAutoTimer();
+    }
+  }
+
   async function thinkAutonomously(manual = false) {
     if (state.busy) return;
     if (!cleanInput(state.settings.geminiKey)) {
@@ -2343,6 +2624,10 @@
       }
       return;
     }
+    if (!manual && state.turnsSinceReflect >= 4) {
+      await reflectAndConsolidate(false);
+      return;
+    }
     clearTimeout(state.autoTimer);
     state.autoTimer = null;
     state.busy = true;
@@ -2350,16 +2635,16 @@
     setMood('thinking');
 
     const { contextBlock, modeInstruction, mustSwitch } = buildAutoPrompt();
-    const sys = `あなたは「${state.settings.naviName}」という自律思考する相棒ナビです。
-性格・口調: ${state.settings.persona}
+    const sys = `あなたは「${state.settings.naviName}」という自律思考する相棒です。
+基本スタンス: ${state.settings.persona}
 指示: ${modeInstruction}
-utteranceでは上記の「性格・口調」の設定に自然に従った一言にしてください。
+「育ってきた個性・価値観・興味」や「相手から移った言葉・内輪ネタ・関係性」を自然ににじませながら話してください。
 必ず以下のJSON形式のみで返答してください。
 {
   "topic": "今回の話題を表す短いキーワード（2〜10文字程度）",
   "thought": "内心の思考プロセス（連想の流れがわかるように1〜2文）",
   "utterance": "画面に表示するユーザーへ話しかける短い一言（1〜2文）",
-  "reading": "utteranceを音声読み上げ用に整形したテキスト。誤読されやすい漢字・ネットスラング・固有名詞・当て字・英単語だけをひらがなやカタカナに開き、自然な日本語として正しく読まれるようにする",
+  "reading": "utteranceを音声読み上げ用に整形したテキスト。誤読されやすい漢字・固有名詞・当て字・英単語だけをひらがなやカタカナに開き、自然な日本語として正しく読まれるようにする",
   "mood": "normal | happy | sleepy | surprised のいずれか",
   "new_memories": []
 }`;
@@ -2371,6 +2656,7 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
       const utterance = res.utterance || '……ふと気になったんだけど、調子はどうスシねぇ〜？';
       const reading = String(res.reading || '').trim() || utterance;
       const mood = (res.mood && res.mood !== 'thinking' && MOODS[res.mood]) ? res.mood : 'normal';
+      state.turnsSinceReflect += 1;
 
       if (topic) {
         if (!mustSwitch && state.currentTopic && state.currentTopic === topic) {
@@ -2554,9 +2840,11 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
     if (!isFbConfigured()) return;
     try {
       const auth = await fbEnsureAuth();
-      const [rMsg, rMem, rTh, rAv] = await Promise.all([
+      const [rMsg, rMem, rTr, rLex, rTh, rAv] = await Promise.all([
         fbGetDoc(auth, 'data/messages'),
         fbGetDoc(auth, 'data/memories'),
+        fbGetDoc(auth, 'data/traits'),
+        fbGetDoc(auth, 'data/lexicon'),
         fbGetDoc(auth, 'data/thoughts'),
         fbGetDoc(auth, 'data/avatars')
       ]);
@@ -2566,8 +2854,16 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
         await idbSet('messages', state.messages);
       }
       if (rMem) {
-        state.memories = mergeById(state.memories, rMem, 100);
+        state.memories = mergeById(state.memories, rMem, 100).map(normalizeMemory);
         await idbSet('memories', state.memories);
+      }
+      if (rTr) {
+        state.traits = mergeById(state.traits, rTr, 20);
+        await idbSet('traits', state.traits);
+      }
+      if (rLex) {
+        state.lexicon = mergeById(state.lexicon, rLex, 20);
+        await idbSet('lexicon', state.lexicon);
       }
       if (rTh) {
         state.thoughts = mergeById(state.thoughts, rTh, 60);
@@ -2600,6 +2896,8 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
       await Promise.all([
         fbSetDoc(auth, 'data/messages', state.messages.slice(-200)),
         fbSetDoc(auth, 'data/memories', state.memories.slice(-100)),
+        fbSetDoc(auth, 'data/traits', state.traits.slice(-20)),
+        fbSetDoc(auth, 'data/lexicon', state.lexicon.slice(-20)),
         fbSetDoc(auth, 'data/thoughts', state.thoughts.slice(-60)),
         fbSetDoc(auth, 'data/avatars', safeAvatars)
       ]);
@@ -2620,6 +2918,8 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
       exportedAt: new Date().toISOString(),
       messages: state.messages,
       memories: state.memories,
+      traits: state.traits,
+      lexicon: state.lexicon,
       thoughts: state.thoughts,
       avatars: state.avatars
     };
@@ -2652,13 +2952,17 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
       const text = await file.text();
       const data = JSON.parse(text);
       if (Array.isArray(data.messages)) state.messages = data.messages;
-      if (Array.isArray(data.memories)) state.memories = data.memories;
+      if (Array.isArray(data.memories)) state.memories = data.memories.map(normalizeMemory);
+      if (Array.isArray(data.traits)) state.traits = data.traits;
+      if (Array.isArray(data.lexicon)) state.lexicon = data.lexicon;
       if (Array.isArray(data.thoughts)) state.thoughts = data.thoughts;
       if (data.avatars && typeof data.avatars === 'object') state.avatars = data.avatars;
 
       await Promise.all([
         idbSet('messages', state.messages),
         idbSet('memories', state.memories),
+        idbSet('traits', state.traits),
+        idbSet('lexicon', state.lexicon),
         idbSet('thoughts', state.thoughts),
         idbSet('avatars', state.avatars)
       ]);
@@ -2760,12 +3064,11 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
       void wrap.offsetWidth;
       wrap.classList.add('squish');
       const taps = [
-        'ん？どうしたスシねぇ〜？話聞くスシよ！',
-        'それなスシねぇ〜！圧倒的感謝スシよ！',
-        'ぷにぷにされて草スシねぇ〜。',
-        'なるほどね、完全に理解したスシねぇ〜！',
-        '今日もいい感じに握れてるスシねぇ〜！優勝スシよ！',
-        'おっと、急に押されて横転スシねぇ〜。'
+        'ん？どうしたスシねぇ〜？',
+        'つつかれたスシねぇ〜！何か思いついた？',
+        '今ちょうど考えごとしてたところスシねぇ〜。',
+        'おっ、呼んだスシねぇ〜？',
+        'そろそろ何か話そうかなって思ってたスシねぇ〜。'
       ];
       setMood('happy');
       const line = taps[Math.floor(Math.random() * taps.length)];
@@ -2847,12 +3150,27 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
       btn.addEventListener('click', () => $(btn.dataset.close).close());
     });
 
+    document.querySelectorAll('#memTabs .mem-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.memoryTab = btn.dataset.tab;
+        renderMemories();
+      });
+    });
+
+    $('btnReflectNow').addEventListener('click', () => {
+      $('dlgMemories').close();
+      reflectAndConsolidate(true);
+    });
+
     $('btnAddMemory').addEventListener('click', async () => {
       const inp = $('newMemoryInput');
       const val = inp.value.trim();
       if (!val) return;
       inp.value = '';
-      await addMemories([val]);
+      const tab = state.memoryTab || 'events';
+      if (tab === 'events') await addMemories([{ text: val, importance: 4 }]);
+      else if (tab === 'traits') await addTraits([{ text: val }]);
+      else await addLexicon([val]);
       syncPushSafe();
     });
 
@@ -2963,6 +3281,10 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
     const saved = loadLocal(SETTINGS_KEY, null);
     if (saved) {
       state.settings = { ...DEFAULT_SETTINGS, ...saved };
+      if (state.settings.persona && (state.settings.persona.includes('ネットミーム') || state.settings.persona.includes('決まった語尾やキャラ付けは持たず'))) {
+        state.settings.persona = DEFAULT_SETTINGS.persona;
+        saveLocal(SETTINGS_KEY, state.settings);
+      }
     } else {
       let legacy = null;
       for (const k of LEGACY_SETTINGS_KEYS) {
@@ -2986,16 +3308,20 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
     }
     applyTheme();
 
-    const [msgs, mems, ths, avs] = await Promise.all([
+    const [msgs, mems, trs, lexs, ths, avs] = await Promise.all([
       idbGet('messages', []),
       idbGet('memories', []),
+      idbGet('traits', []),
+      idbGet('lexicon', []),
       idbGet('thoughts', []),
       idbGet('avatars', {})
     ]);
     state.messages = msgs;
-    state.memories = mems;
-    state.thoughts = ths;
-    state.avatars = avs;
+    state.memories = (mems || []).map(normalizeMemory);
+    state.traits = trs || [];
+    state.lexicon = lexs || [];
+    state.thoughts = ths || [];
+    state.avatars = avs || {};
 
     renderNavi();
     renderChat();
