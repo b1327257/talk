@@ -1038,7 +1038,7 @@
 
   const DEFAULT_SETTINGS = {
     naviName: 'トロ',
-    persona: 'マグロの握り寿司のAIキャラクター「トロ」。中の人がいないAI VTuberのように、配信者っぽい親しみやすさとノリの良さで自律的にしゃべる相棒。日本のネットミーム（定番ネットスラング、構文、SNSネタなど）にやたら精通していて、会話の節々で文脈に合ったネットミームを自然に織り交ぜる。語尾は必ず「○○スシねぇ〜」を基本にしたお寿司口調で、短めでテンポよく話す。',
+    persona: 'マグロの握り寿司のAIキャラクター「トロ」。中の人がいないAI VTuberのように、配信者っぽい親しみやすさとノリの良さで自律的にしゃべる相棒。日本のネットミーム（定番ネットスラング、構文、SNSネタなど）にやたら精通していて、会話の中で文脈に合ったネットミームをさりげなく自然に織り交ぜる。語尾は「○○スシねぇ〜」を基本にしたお寿司口調で、短めでテンポよく話す。',
     autoInterval: 30,
     theme: 'light',
     geminiKey: '',
@@ -1069,12 +1069,18 @@
     speaking: false,
     mediaStream: null,
     audioCtx: null,
-    analyser: null,
-    recorder: null,
-    recChunks: [],
+    audioSrc: null,
+    processor: null,
+    silentGain: null,
+    sampleRate: 48000,
+    preRollChunks: [],
+    preRollSamples: 0,
+    pcmChunks: [],
+    pcmSamples: 0,
     recStartedAt: 0,
     lastVoiceAt: 0,
     noiseFloor: 0.012,
+    currentRms: 0,
     vadRaf: null,
     restartTimer: null,
     speakFallbackTimer: null,
@@ -1521,45 +1527,113 @@
     }
   }
 
-  function pickAudioMimeType() {
-    if (typeof MediaRecorder === 'undefined') return '';
-    const candidates = [
-      'audio/webm;codecs=opus',
-      'audio/webm',
-      'audio/mp4',
-      'audio/aac'
-    ];
-    for (const t of candidates) {
-      try {
-        if (MediaRecorder.isTypeSupported(t)) return t;
-      } catch {}
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x8000;
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
     }
-    return '';
+    return btoa(bin);
   }
 
-  function blobToBase64(blob) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = reject;
-      reader.onloadend = () => {
-        const res = String(reader.result || '');
-        const idx = res.indexOf(',');
-        resolve(idx >= 0 ? res.slice(idx + 1) : res);
-      };
-      reader.readAsDataURL(blob);
-    });
+  function mergeFloat32(chunks, totalLen) {
+    const out = new Float32Array(totalLen);
+    let offset = 0;
+    for (const c of chunks) {
+      out.set(c, offset);
+      offset += c.length;
+    }
+    return out;
   }
 
-  function abortActiveRecorder() {
-    const rec = state.recorder;
-    state.recorder = null;
+  function downsampleLinear(samples, srcRate, dstRate) {
+    if (srcRate === dstRate) return samples;
+    const ratio = srcRate / dstRate;
+    const newLen = Math.max(1, Math.round(samples.length / ratio));
+    const out = new Float32Array(newLen);
+    for (let i = 0; i < newLen; i++) {
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s0 = samples[idx] || 0;
+      const s1 = samples[Math.min(idx + 1, samples.length - 1)] || 0;
+      out[i] = s0 + (s1 - s0) * frac;
+    }
+    return out;
+  }
+
+  function trimAndNormalizePcm(samples, sampleRate) {
+    // Trim excessive leading/trailing silence while keeping 0.25s padding
+    const pad = Math.round(sampleRate * 0.25);
+    const gate = 0.008;
+    let start = 0;
+    let end = samples.length - 1;
+    while (start < samples.length && Math.abs(samples[start]) < gate) start++;
+    while (end > start && Math.abs(samples[end]) < gate) end--;
+    if (start >= end) return new Float32Array(0);
+    start = Math.max(0, start - pad);
+    end = Math.min(samples.length, end + pad);
+    const sliced = samples.subarray(start, end);
+
+    // Gentle peak normalization so quiet speech is clear without blowing up noise
+    let peak = 0;
+    for (let i = 0; i < sliced.length; i++) {
+      const a = Math.abs(sliced[i]);
+      if (a > peak) peak = a;
+    }
+    if (peak < 0.015) return new Float32Array(0);
+    const gain = Math.min(4.0, 0.88 / peak);
+    const out = new Float32Array(sliced.length);
+    for (let i = 0; i < sliced.length; i++) {
+      let v = sliced[i] * gain;
+      if (v > 1) v = 1;
+      else if (v < -1) v = -1;
+      out[i] = v;
+    }
+    return out;
+  }
+
+  function encodeWav16k(samples, srcRate) {
+    const targetRate = 16000;
+    const trimmed = trimAndNormalizePcm(samples, srcRate);
+    if (trimmed.length < Math.round(srcRate * 0.25)) return null;
+    const pcm = downsampleLinear(trimmed, srcRate, targetRate);
+    const dataBytes = pcm.length * 2;
+    const buf = new ArrayBuffer(44 + dataBytes);
+    const view = new DataView(buf);
+    const writeStr = (off, s) => {
+      for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + dataBytes, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // Mono
+    view.setUint32(24, targetRate, true);
+    view.setUint32(28, targetRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, dataBytes, true);
+    let off = 44;
+    for (let i = 0; i < pcm.length; i++) {
+      const s = Math.max(-1, Math.min(1, pcm[i]));
+      view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      off += 2;
+    }
+    return buf;
+  }
+
+  function resetPcmBuffers() {
     state.recording = false;
-    state.recChunks = [];
-    if (rec && rec.state !== 'inactive') {
-      rec.ondataavailable = null;
-      rec.onstop = null;
-      try { rec.stop(); } catch {}
-    }
+    state.preRollChunks = [];
+    state.preRollSamples = 0;
+    state.pcmChunks = [];
+    state.pcmSamples = 0;
+    state.currentRms = 0;
     updateMicUI();
   }
 
@@ -1568,7 +1642,20 @@
       cancelAnimationFrame(state.vadRaf);
       state.vadRaf = null;
     }
-    abortActiveRecorder();
+    resetPcmBuffers();
+    if (state.processor) {
+      state.processor.onaudioprocess = null;
+      try { state.processor.disconnect(); } catch {}
+      state.processor = null;
+    }
+    if (state.audioSrc) {
+      try { state.audioSrc.disconnect(); } catch {}
+      state.audioSrc = null;
+    }
+    if (state.silentGain) {
+      try { state.silentGain.disconnect(); } catch {}
+      state.silentGain = null;
+    }
     if (state.mediaStream) {
       state.mediaStream.getTracks().forEach((tr) => { try { tr.stop(); } catch {} });
       state.mediaStream = null;
@@ -1576,7 +1663,6 @@
     if (state.audioCtx) {
       try { state.audioCtx.close(); } catch {}
       state.audioCtx = null;
-      state.analyser = null;
     }
     const vu = $('vuFill');
     if (vu) { vu.style.width = '0%'; vu.classList.remove('active'); }
@@ -1586,6 +1672,7 @@
     releaseMicPipeline();
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
+        channelCount: 1,
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true
@@ -1597,14 +1684,80 @@
       try { await ctx.resume(); } catch {}
     }
     const src = ctx.createMediaStreamSource(stream);
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 1024;
-    src.connect(analyser);
+    const processor = ctx.createScriptProcessor(4096, 1, 1);
+    const silentGain = ctx.createGain();
+    silentGain.gain.value = 0;
 
+    state.sampleRate = ctx.sampleRate || 48000;
     state.mediaStream = stream;
     state.audioCtx = ctx;
-    state.analyser = analyser;
+    state.audioSrc = src;
+    state.processor = processor;
+    state.silentGain = silentGain;
     state.noiseFloor = 0.012;
+    state.preRollChunks = [];
+    state.preRollSamples = 0;
+    state.pcmChunks = [];
+    state.pcmSamples = 0;
+
+    const maxPreRollSamples = Math.ceil(state.sampleRate * 0.65);
+
+    processor.onaudioprocess = (ev) => {
+      if (!state.liveMode || state.busy || state.speaking || !state.listening) {
+        state.currentRms = 0;
+        return;
+      }
+      const input = ev.inputBuffer.getChannelData(0);
+      const copy = new Float32Array(input.length);
+      copy.set(input);
+
+      let sum = 0;
+      for (let i = 0; i < copy.length; i++) {
+        sum += copy[i] * copy[i];
+      }
+      const rms = Math.sqrt(sum / copy.length);
+      state.currentRms = rms;
+
+      if (!state.recording) {
+        state.noiseFloor = state.noiseFloor * 0.94 + Math.min(rms, 0.035) * 0.06;
+        state.preRollChunks.push(copy);
+        state.preRollSamples += copy.length;
+        while (state.preRollSamples > maxPreRollSamples && state.preRollChunks.length > 1) {
+          const dropped = state.preRollChunks.shift();
+          state.preRollSamples -= dropped.length;
+        }
+        const threshold = Math.max(0.016, Math.min(0.055, state.noiseFloor * 2.2 + 0.007));
+        if (rms >= threshold) {
+          // Include pre-roll audio so the start of speech is never clipped
+          state.recording = true;
+          state.recStartedAt = Date.now();
+          state.lastVoiceAt = Date.now();
+          state.pcmChunks = state.preRollChunks.slice();
+          state.pcmSamples = state.preRollSamples;
+          state.preRollChunks = [];
+          state.preRollSamples = 0;
+          setLiveStatus('聞き取り中…');
+          updateMicUI();
+        }
+      } else {
+        state.pcmChunks.push(copy);
+        state.pcmSamples += copy.length;
+        const threshold = Math.max(0.016, Math.min(0.055, state.noiseFloor * 2.2 + 0.007));
+        const now = Date.now();
+        if (rms >= threshold * 0.72) {
+          state.lastVoiceAt = now;
+        }
+        const silentMs = now - state.lastVoiceAt;
+        const totalMs = now - state.recStartedAt;
+        if (silentMs >= 1150 || totalMs >= 20000) {
+          finishRecordingAndSend();
+        }
+      }
+    };
+
+    src.connect(processor);
+    processor.connect(silentGain);
+    silentGain.connect(ctx.destination);
   }
 
   function stopLiveMode() {
@@ -1617,79 +1770,39 @@
     updateMicUI();
   }
 
-  function finishRecordingAndSend() {
-    const rec = state.recorder;
-    if (!rec || rec.state === 'inactive') return;
+  async function finishRecordingAndSend() {
+    if (!state.recording) return;
     const duration = Date.now() - state.recStartedAt;
+    const chunks = state.pcmChunks;
+    const totalSamples = state.pcmSamples;
+    const srcRate = state.sampleRate;
+
     state.recording = false;
     state.listening = false;
+    state.pcmChunks = [];
+    state.pcmSamples = 0;
     updateMicUI();
-    if (duration < 350) {
-      abortActiveRecorder();
+
+    if (duration < 300 || !chunks.length) {
       if (state.liveMode) resumeVadListening(150);
       return;
     }
+
     setLiveStatus('音声を処理中…');
-    try { rec.stop(); } catch {
-      abortActiveRecorder();
-      if (state.liveMode) resumeVadListening(300);
-    }
-  }
-
-  function beginChunkRecording() {
-    if (!state.mediaStream || state.recording || state.busy || state.speaking) return;
-    const mimeType = pickAudioMimeType();
-    let rec;
-    try {
-      rec = mimeType ? new MediaRecorder(state.mediaStream, { mimeType }) : new MediaRecorder(state.mediaStream);
-    } catch {
-      try { rec = new MediaRecorder(state.mediaStream); } catch { return; }
-    }
-    state.recorder = rec;
-    state.recChunks = [];
-    state.recording = true;
-    state.recStartedAt = Date.now();
-    state.lastVoiceAt = Date.now();
-    setLiveStatus('聞き取り中…');
-    updateMicUI();
-
-    rec.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) state.recChunks.push(e.data);
-    };
-
-    rec.onstop = async () => {
-      const chunks = state.recChunks;
-      state.recChunks = [];
-      state.recorder = null;
-      state.recording = false;
-      updateMicUI();
-      if (!state.liveMode) return;
-      if (!chunks.length) {
-        resumeVadListening(200);
-        return;
-      }
-      const rawType = (rec.mimeType || chunks[0].type || 'audio/mp4').split(';')[0];
-      const blob = new Blob(chunks, { type: rawType });
-      if (blob.size < 800) {
-        resumeVadListening(200);
-        return;
-      }
-      // Release mic before Gemini response + speechSynthesis so iOS audio session doesn't mute the mic
-      releaseMicPipeline();
-      try {
-        const b64 = await blobToBase64(blob);
-        await sendAudioMessage(b64, rawType);
-      } catch {
-        resumeVadListening(400);
-      }
-    };
+    // Release mic before Gemini response + speechSynthesis to prevent iOS audio session mute
+    releaseMicPipeline();
 
     try {
-      rec.start(250);
+      const merged = mergeFloat32(chunks, totalSamples);
+      const wavBuf = encodeWav16k(merged, srcRate);
+      if (!wavBuf) {
+        if (state.liveMode) resumeVadListening(250);
+        return;
+      }
+      const b64 = arrayBufferToBase64(wavBuf);
+      await sendAudioMessage(b64, 'audio/wav');
     } catch {
-      state.recorder = null;
-      state.recording = false;
-      updateMicUI();
+      if (state.liveMode) resumeVadListening(400);
     }
   }
 
@@ -1701,7 +1814,7 @@
       if (!state.liveMode || state.busy || state.speaking) return;
       try {
         const track = state.mediaStream && state.mediaStream.getAudioTracks()[0];
-        const needsReopen = !state.mediaStream || !state.audioCtx || !state.analyser
+        const needsReopen = !state.mediaStream || !state.audioCtx || !state.processor
           || !track || track.readyState !== 'live' || track.muted
           || state.audioCtx.state !== 'running';
         if (needsReopen) {
@@ -1711,7 +1824,7 @@
         state.listening = true;
         setLiveStatus('話しかけてね…');
         updateMicUI();
-        startVadLoop();
+        startVuLoop();
       } catch {
         if (!state.liveMode) return;
         state.listening = false;
@@ -1721,57 +1834,24 @@
     }, delayMs);
   }
 
-  function startVadLoop() {
+  function startVuLoop() {
     if (state.vadRaf) {
       cancelAnimationFrame(state.vadRaf);
       state.vadRaf = null;
     }
-    if (!state.analyser) return;
-    const buf = new Uint8Array(state.analyser.fftSize);
     const loop = () => {
-      if (!state.liveMode || !state.analyser) return;
+      if (!state.liveMode) return;
       state.vadRaf = requestAnimationFrame(loop);
-
       const vu = $('vuFill');
+      if (!vu) return;
       if (state.busy || state.speaking || !state.listening) {
-        if (vu) { vu.style.width = '0%'; vu.classList.remove('active'); }
+        vu.style.width = '0%';
+        vu.classList.remove('active');
         return;
       }
-
-      state.analyser.getByteTimeDomainData(buf);
-      let sum = 0;
-      for (let i = 0; i < buf.length; i++) {
-        const v = (buf[i] - 128) / 128;
-        sum += v * v;
-      }
-      const rms = Math.sqrt(sum / buf.length);
-
-      if (!state.recording) {
-        state.noiseFloor = state.noiseFloor * 0.96 + Math.min(rms, 0.04) * 0.04;
-      }
-      const threshold = Math.max(0.018, Math.min(0.06, state.noiseFloor * 2.3 + 0.008));
-
-      if (vu) {
-        const pct = Math.min(100, Math.round((rms / 0.12) * 100));
-        vu.style.width = `${pct}%`;
-        vu.classList.toggle('active', rms >= threshold || state.recording);
-      }
-
-      const now = Date.now();
-      if (!state.recording) {
-        if (rms >= threshold) {
-          beginChunkRecording();
-        }
-      } else {
-        if (rms >= threshold * 0.78) {
-          state.lastVoiceAt = now;
-        }
-        const silentMs = now - state.lastVoiceAt;
-        const totalMs = now - state.recStartedAt;
-        if (silentMs >= 1250 || totalMs >= 20000) {
-          finishRecordingAndSend();
-        }
-      }
+      const pct = Math.min(100, Math.round((state.currentRms / 0.12) * 100));
+      vu.style.width = `${pct}%`;
+      vu.classList.toggle('active', state.recording || pct > 22);
     };
     state.vadRaf = requestAnimationFrame(loop);
   }
@@ -1787,7 +1867,7 @@
       setBubble('設定から Gemini API Key を登録してほしいスシねぇ〜。');
       return;
     }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       showToast('このブラウザは連続音声会話に対応していません');
       return;
     }
@@ -1802,7 +1882,7 @@
       $('chatInput').placeholder = '連続会話中…';
       setLiveStatus('話しかけてね…');
       updateMicUI();
-      startVadLoop();
+      startVuLoop();
       showToast('連続会話オン（そのまま話しかけてね）');
     } catch {
       stopLiveMode();
@@ -1893,7 +1973,7 @@
 
     const sys = `あなたは「${state.settings.naviName}」という相棒ナビです。
 性格・口調: ${state.settings.persona}
-指定された口調と語尾（「○○スシねぇ〜」ベース）を必ず徹底し、会話の節々で文脈に合うネットミームやネットスラングを自然に織り交ぜて返答してください（意味が通じる範囲でクスッと笑える塩梅にする）。
+上記の「性格・口調」の設定に自然に従って返答してください。
 必ず以下のJSON形式のみで返答してください。
 {
   "reply": "ユーザーへの返答（1〜3文で簡潔に）",
@@ -1945,7 +2025,7 @@
 
     const sys = `あなたは「${state.settings.naviName}」という相棒ナビです。
 性格・口調: ${state.settings.persona}
-添付された音声はユーザーからの話しかけです。音声を正確に聞き取って文字起こしし、指定された口調と語尾（「○○スシねぇ〜」ベース）を徹底して、会話の節々で文脈に合うネットミームやネットスラングを自然に織り交ぜて返答してください。
+添付された音声はユーザーからの日本語の話しかけです。直近の会話文脈も参考にしながら音声を正確に文字起こしし、上記の「性格・口調」の設定に自然に従って返答してください。
 もし音声が無音・雑音・環境音のみで人の発話がない場合は、transcript を空文字 "" にしてください。
 必ず以下のJSON形式のみで返答してください。
 {
@@ -2023,7 +2103,7 @@
     const sys = `あなたは「${state.settings.naviName}」という自律思考する相棒ナビです。
 性格・口調: ${state.settings.persona}
 現在の時間帯、記憶メモ、直近の会話をもとに、頭の中で少し考えてからユーザーへ自然な独り言や声かけを1つ作ってください。
-utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベース）を必ず徹底し、ネットミームやネットスラングを自然に織り交ぜたクスッと笑える一言にしてください。
+utteranceでは上記の「性格・口調」の設定に自然に従った一言にしてください。
 必ず以下のJSON形式のみで返答してください。
 {
   "thought": "内心の思考プロセス（1〜2文）",
