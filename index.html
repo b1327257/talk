@@ -70,43 +70,19 @@
     max-width: 720px;
     margin: 0 auto;
     padding-top: env(safe-area-inset-top);
-    padding-bottom: env(safe-area-inset-bottom);
     overflow: hidden;
   }
 
   .app.kb-open .stage {
-    padding: 0 12px 4px;
-  }
-
-  .app.kb-open .navi-wrap {
-    width: 104px;
-    height: 96px;
-  }
-
-  .app.kb-open .navi-body {
-    width: 96px;
-    height: 96px;
-  }
-
-  .app.kb-open .navi-body img {
-    width: 92px;
-    height: 92px;
-  }
-
-  .app.kb-open .navi-shadow {
-    width: 64px;
-    height: 10px;
-  }
-
-  .app.kb-open .bubble {
-    padding: 7px 12px;
-    font-size: 0.84rem;
-    min-height: 32px;
-    margin-bottom: 6px;
-  }
-
-  .app.kb-open .mood-pill {
     display: none;
+  }
+
+  .app.kb-open .chat-panel {
+    border-radius: 16px 16px 0 0;
+  }
+
+  .app.kb-open .input-bar {
+    padding-bottom: 10px;
   }
 
   header {
@@ -381,7 +357,7 @@
     display: flex;
     align-items: flex-end;
     gap: 8px;
-    padding: 10px 12px 12px;
+    padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
     background: var(--surface-solid);
     border-top: 1px solid var(--border);
     flex-shrink: 0;
@@ -436,6 +412,31 @@
   .btn-danger {
     background: #e57373;
     color: #fff;
+  }
+
+  .preset-row {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+  }
+
+  .preset-chip {
+    border: 1px solid var(--border);
+    background: var(--surface-solid);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 6px 12px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+
+  .preset-chip.active {
+    background: var(--teal-btn);
+    color: #fff;
+    border-color: var(--teal-btn);
   }
 
   dialog {
@@ -773,7 +774,12 @@
         </div>
         <div class="field">
           <label for="setGeminiModel">モデル</label>
-          <input id="setGeminiModel" type="text" placeholder="gemini-2.5-flash">
+          <input id="setGeminiModel" type="text" placeholder="gemini-3.5-flash-lite">
+          <div class="preset-row" id="modelPresets">
+            <button class="preset-chip" type="button" data-model="gemini-3.5-flash-lite">3.5 Lite（速い）</button>
+            <button class="preset-chip" type="button" data-model="gemini-3.5-flash">3.5 Flash</button>
+            <button class="preset-chip" type="button" data-model="gemini-3.8-flash">3.8 Flash</button>
+          </div>
         </div>
       </div>
     </details>
@@ -803,6 +809,10 @@
         <div class="field">
           <label for="setFbPassword">パスワード</label>
           <input id="setFbPassword" type="password" autocomplete="current-password">
+        </div>
+        <div class="field">
+          <label for="setFbAppSlug">保存先パス（アプリID）</label>
+          <input id="setFbAppSlug" type="text" placeholder="clay_navi">
         </div>
         <div class="row">
           <button class="btn btn-primary" id="btnFbSync" type="button">今すぐ同期</button>
@@ -866,11 +876,12 @@
     autoInterval: 30,
     theme: 'light',
     geminiKey: '',
-    geminiModel: 'gemini-2.5-flash',
+    geminiModel: 'gemini-3.5-flash-lite',
     fbProject: '',
     fbApiKey: '',
     fbEmail: '',
-    fbPassword: ''
+    fbPassword: '',
+    fbAppSlug: 'clay_navi'
   };
 
   let state = {
@@ -1230,7 +1241,7 @@
 
   async function callGemini(systemPrompt, userPrompt) {
     const key = cleanInput(state.settings.geminiKey);
-    const model = cleanInput(state.settings.geminiModel) || 'gemini-2.5-flash';
+    const model = cleanInput(state.settings.geminiModel) || 'gemini-3.5-flash-lite';
     if (!key) throw new Error('NO_KEY');
 
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
@@ -1462,9 +1473,16 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
     return await fbSignIn();
   }
 
+  function getAppSlug() {
+    const raw = cleanInput(state.settings.fbAppSlug || '');
+    const safe = raw.replace(/[^a-zA-Z0-9_-]/g, '');
+    return safe || APP_SLUG;
+  }
+
   function fbDocUrl(uid, docPath) {
     const proj = encodeURIComponent(cleanInput(state.settings.fbProject));
-    return `https://firestore.googleapis.com/v1/projects/${proj}/databases/(default)/documents/users/${uid}/apps/${APP_SLUG}/${docPath}`;
+    const slug = encodeURIComponent(getAppSlug());
+    return `https://firestore.googleapis.com/v1/projects/${proj}/databases/(default)/documents/users/${uid}/apps/${slug}/${docPath}`;
   }
 
   async function fbGetDoc(auth, docPath) {
@@ -1627,6 +1645,13 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
     }
   }
 
+  function updateModelPresetUI() {
+    const cur = cleanInput($('setGeminiModel').value);
+    document.querySelectorAll('#modelPresets .preset-chip').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.model === cur);
+    });
+  }
+
   function fillSettingsForm() {
     const s = state.settings;
     $('setNaviName').value = s.naviName || '';
@@ -1634,12 +1659,35 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
     $('setAutoInterval').value = String(s.autoInterval ?? 30);
     $('setTheme').value = s.theme || 'light';
     $('setGeminiKey').value = s.geminiKey || '';
-    $('setGeminiModel').value = s.geminiModel || 'gemini-2.5-flash';
+    $('setGeminiModel').value = s.geminiModel || 'gemini-3.5-flash-lite';
     $('setFbProject').value = s.fbProject || '';
     $('setFbApiKey').value = s.fbApiKey || '';
     $('setFbEmail').value = s.fbEmail || '';
     $('setFbPassword').value = s.fbPassword || '';
+    $('setFbAppSlug').value = s.fbAppSlug || APP_SLUG;
+    updateModelPresetUI();
     renderAvatarGrid();
+  }
+
+  function applySettingsFromForm() {
+    state.settings = {
+      naviName: $('setNaviName').value.trim() || 'トロ',
+      persona: $('setPersona').value.trim() || DEFAULT_SETTINGS.persona,
+      autoInterval: Number($('setAutoInterval').value) || 0,
+      theme: $('setTheme').value,
+      geminiKey: cleanInput($('setGeminiKey').value),
+      geminiModel: cleanInput($('setGeminiModel').value) || 'gemini-3.5-flash-lite',
+      fbProject: cleanInput($('setFbProject').value),
+      fbApiKey: cleanInput($('setFbApiKey').value),
+      fbEmail: cleanInput($('setFbEmail').value),
+      fbPassword: cleanInput($('setFbPassword').value),
+      fbAppSlug: cleanInput($('setFbAppSlug').value).replace(/[^a-zA-Z0-9_-]/g, '') || APP_SLUG
+    };
+    saveLocal(SETTINGS_KEY, state.settings);
+    applyTheme();
+    renderNavi();
+    resetAutoTimer();
+    setStatus(state.settings.geminiKey ? 'online' : '');
   }
 
   function applyTheme() {
@@ -1730,30 +1778,36 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
       syncPushSafe();
     });
 
+    document.querySelectorAll('#modelPresets .preset-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $('setGeminiModel').value = btn.dataset.model;
+        updateModelPresetUI();
+      });
+    });
+    $('setGeminiModel').addEventListener('input', updateModelPresetUI);
+
     $('btnSaveSettings').addEventListener('click', () => {
-      state.settings = {
-        naviName: $('setNaviName').value.trim() || 'トロ',
-        persona: $('setPersona').value.trim() || DEFAULT_SETTINGS.persona,
-        autoInterval: Number($('setAutoInterval').value) || 0,
-        theme: $('setTheme').value,
-        geminiKey: cleanInput($('setGeminiKey').value),
-        geminiModel: cleanInput($('setGeminiModel').value) || 'gemini-2.5-flash',
-        fbProject: cleanInput($('setFbProject').value),
-        fbApiKey: cleanInput($('setFbApiKey').value),
-        fbEmail: cleanInput($('setFbEmail').value),
-        fbPassword: cleanInput($('setFbPassword').value)
-      };
-      saveLocal(SETTINGS_KEY, state.settings);
-      applyTheme();
-      renderNavi();
-      resetAutoTimer();
-      setStatus(state.settings.geminiKey ? 'online' : '');
+      applySettingsFromForm();
       $('dlgSettings').close();
       showToast('設定を保存しました');
     });
 
-    $('btnFbSync').addEventListener('click', () => syncPullAndMerge(false));
-    $('btnFbPush').addEventListener('click', () => syncPush(false));
+    $('btnFbSync').addEventListener('click', () => {
+      applySettingsFromForm();
+      if (!isFbConfigured()) {
+        showToast('Firebaseの4項目をすべて入力してください');
+        return;
+      }
+      syncPullAndMerge(false);
+    });
+    $('btnFbPush').addEventListener('click', () => {
+      applySettingsFromForm();
+      if (!isFbConfigured()) {
+        showToast('Firebaseの4項目をすべて入力してください');
+        return;
+      }
+      syncPush(false);
+    });
     $('btnExport').addEventListener('click', exportBackup);
     $('btnImport').addEventListener('click', () => $('importFile').click());
     $('importFile').addEventListener('change', (e) => {
@@ -1769,27 +1823,41 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
       }
     });
 
-    if (window.visualViewport) {
-      const syncViewport = () => {
+    let inputFocused = false;
+    const syncViewport = () => {
+      const app = $('app');
+      if (window.visualViewport) {
         const vv = window.visualViewport;
-        const app = $('app');
         app.style.height = `${vv.height}px`;
         app.style.transform = `translateY(${vv.offsetTop}px)`;
-        const kbOpen = vv.height < window.innerHeight * 0.78;
-        app.classList.toggle('kb-open', kbOpen);
-        if (kbOpen) {
-          const log = $('chatLog');
-          log.scrollTop = log.scrollHeight;
-        }
-      };
+      }
+      app.classList.toggle('kb-open', inputFocused);
+      if (inputFocused) {
+        const log = $('chatLog');
+        log.scrollTop = log.scrollHeight;
+      }
+    };
+
+    $('chatInput').addEventListener('focus', () => {
+      inputFocused = true;
+      syncViewport();
+      setTimeout(() => {
+        window.scrollTo(0, 0);
+        syncViewport();
+      }, 150);
+    });
+
+    $('chatInput').addEventListener('blur', () => {
+      inputFocused = false;
+      setTimeout(() => {
+        window.scrollTo(0, 0);
+        syncViewport();
+      }, 120);
+    });
+
+    if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', syncViewport);
       window.visualViewport.addEventListener('scroll', syncViewport);
-      $('chatInput').addEventListener('focus', () => {
-        setTimeout(() => {
-          window.scrollTo(0, 0);
-          syncViewport();
-        }, 120);
-      });
     }
   }
 
