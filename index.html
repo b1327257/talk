@@ -1625,7 +1625,11 @@
       if (synth.paused) {
         try { synth.resume(); } catch {}
       }
-      const clean = String(text).trim();
+      const clean = String(text).trim()
+        .replace(/[〜～]+/g, 'ー')
+        .replace(/[…]+/g, '、')
+        .replace(/[！!]+/g, '。')
+        .replace(/。+/g, '。');
       const uttr = new SpeechSynthesisUtterance(clean);
       uttr.lang = 'ja-JP';
       uttr.pitch = Number(state.settings.voicePitch) || 1.25;
@@ -1985,7 +1989,7 @@
       const b64 = arrayBufferToBase64(wavBuf);
       await sendAudioMessage(b64, 'audio/wav');
     } catch {
-      if (state.liveMode) resumeVadListening(400);
+      if (state.liveMode) resumeVadListening(750);
     }
   }
 
@@ -2185,7 +2189,7 @@
       setStatus('online');
       syncPushSafe();
       speakText(reading, () => {
-        if (state.liveMode) resumeVadListening(400);
+        if (state.liveMode) resumeVadListening(750);
       });
     } catch (err) {
       setStatus('error');
@@ -2263,7 +2267,7 @@
       setStatus('online');
       syncPushSafe();
       speakText(reading, () => {
-        if (state.liveMode) resumeVadListening(400);
+        if (state.liveMode) resumeVadListening(750);
       });
     } catch (err) {
       setStatus('error');
