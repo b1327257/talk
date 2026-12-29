@@ -916,7 +916,7 @@
     </div>
     <div class="nav-actions">
       <button class="icon-btn" id="btnVoiceToggle" type="button">音声</button>
-      <button class="icon-btn" id="btnThink" type="button">思考</button>
+      <button class="icon-btn" id="btnThink" type="button">独り言</button>
       <button class="icon-btn" id="btnMemories" type="button">記憶</button>
       <button class="icon-btn" id="btnThoughts" type="button">ログ</button>
       <button class="icon-btn" id="btnSettings" type="button">設定</button>
@@ -990,7 +990,7 @@
   </div>
   <div class="dlg-body">
     <details open>
-      <summary>キャラ・自律思考</summary>
+      <summary>キャラ・独り言</summary>
       <div class="sec-inner">
         <div class="field">
           <label for="setNaviName">名前</label>
@@ -1001,7 +1001,7 @@
           <textarea id="setPersona" rows="3" placeholder="語尾は「○○スシねぇ〜」を基本に、対話や経験で考え方が育っていく相棒。"></textarea>
         </div>
         <div class="field">
-          <label for="setAutoInterval">自律思考の間隔</label>
+          <label for="setAutoInterval">独り言の間隔</label>
           <select id="setAutoInterval">
             <option value="0">オフ</option>
             <option value="5">5秒ごと</option>
@@ -1397,7 +1397,7 @@
       body.textContent = m.text;
       const meta = document.createElement('div');
       meta.className = 'msg-meta';
-      meta.textContent = (m.auto ? '自律 ' : '') + formatTime(m.ts);
+      meta.textContent = (m.auto ? '独り言 ' : '') + formatTime(m.ts);
       div.appendChild(body);
       div.appendChild(meta);
       log.appendChild(div);
@@ -2068,7 +2068,7 @@
       const b64 = arrayBufferToBase64(wavBuf);
       await sendAudioMessage(b64, 'audio/wav');
     } catch {
-      if (state.liveMode) resumeVadListening(750);
+      if (state.liveMode) resumeVadListening(950);
     }
   }
 
@@ -2174,7 +2174,6 @@
     if (audioPart) {
       parts.push({ inlineData: { mimeType: audioPart.mimeType, data: audioPart.data } });
     }
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
     const payload = {
       systemInstruction: { parts: [{ text: systemPrompt }] },
       contents: [{ role: 'user', parts }],
@@ -2183,11 +2182,30 @@
         temperature
       }
     };
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
+    const modelsToTry = model === 'gemini-3.5-flash-lite'
+      ? [model, model, 'gemini-3.5-flash']
+      : [model, model, model];
+    let res = null;
+    let lastErr = null;
+    for (let attempt = 0; attempt < modelsToTry.length; attempt++) {
+      const m = modelsToTry[attempt];
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok || ![429, 500, 502, 503, 504].includes(res.status)) break;
+        lastErr = new Error(`HTTP ${res.status}`);
+      } catch (e) {
+        lastErr = e;
+      }
+      if (attempt < modelsToTry.length - 1) {
+        await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+      }
+    }
+    if (!res) throw (lastErr || new Error('NETWORK'));
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
@@ -2389,7 +2407,7 @@
       setStatus('online');
       syncPushSafe();
       speakText(reading, () => {
-        if (state.liveMode) resumeVadListening(750);
+        if (state.liveMode) resumeVadListening(950);
         else resetAutoTimer();
       });
     } catch (err) {
@@ -2415,79 +2433,55 @@
     $('btnSend').disabled = true;
     setStatus('thinking');
     setMood('thinking');
-    if (state.liveMode) setLiveStatus('トロが考え中…');
+    if (state.liveMode) setLiveStatus('聞き取りを文字起こし中…');
 
-    const sys = `あなたは「${state.settings.naviName}」という自律思考する相棒です。
-基本スタンス: ${state.settings.persona}
-添付された音声はユーザーからの日本語の話しかけです。直近の会話文脈も参考にしながら音声を正確に文字起こしし、「育ってきた個性・価値観・興味」や「相手から移った言葉・内輪ネタ・関係性」を自然に反映して返答してください。
-もし音声が無音・雑音・環境音のみで人の発話がない場合は、transcript を空文字 "" にしてください。
+    const sttSys = `あなたは日本語の音声文字起こし専用エンジンです。
+添付された音声から実際に聞こえた日本語の発話だけを、そのまま正確に文字起こししてください。
+推測や補完は禁止です。人の発話が聞き取れない場合は空文字 "" を返してください。
 必ず以下のJSON形式のみで返答してください。
-{
-  "transcript": "ユーザーの音声を文字起こしした日本語テキスト（発話がなければ空文字）",
-  "reply": "画面に表示するユーザーへの返答（1〜3文で簡潔に）",
-  "reading": "replyを音声読み上げ用に整形したテキスト。誤読されやすい漢字・固有名詞・当て字・英単語だけをひらがなやカタカナに開き、自然な日本語として正しく読まれるようにする",
-  "mood": "normal | happy | sleepy | surprised のいずれか",
-  "new_memories": [{"text": "覚えておくべき出来事・好み・予定・事実", "importance": 3}],
-  "picked_words": ["ユーザーの口癖・言い回し・2人の内輪ネタで印象に残ったものがあれば短く入れる。なければ空配列"]
-}`;
+{"transcript": "文字起こし結果"}`;
 
+    let transcript = '';
     try {
-      const res = await callGemini(
-        sys,
-        `${buildContextBlock()}
-
-添付した音声を聞いて、ユーザーに返答してください。`,
-        { mimeType, data: base64Audio }
+      const sttRes = await callGemini(
+        sttSys,
+        'この音声を文字起こししてください。',
+        { mimeType, data: base64Audio },
+        0.0
       );
-      const transcript = String(res.transcript || '').trim();
-      if (!transcript) {
-        setMood('normal');
-        setStatus('online');
-        if (state.liveMode) resumeVadListening(450);
-        return;
-      }
-
-      if (!state.settings.voiceAutoSend) {
-        $('chatInput').value = transcript;
-        setMood('normal');
-        setStatus('online');
-        stopLiveMode();
-        return;
-      }
-
-      state.autoStreak = 0;
-      state.topicTurns = 0;
-      state.turnsSinceReflect += 1;
-      state.messages.push({ id: Date.now(), role: 'user', text: transcript, ts: Date.now() });
-      const reply = res.reply || '……ちょっと考えがまとまらなかったスシねぇ〜。';
-      const reading = String(res.reading || '').trim() || reply;
-      const mood = (res.mood && res.mood !== 'thinking' && MOODS[res.mood]) ? res.mood : 'normal';
-      state.messages.push({ id: Date.now() + 1, role: 'navi', text: reply, ts: Date.now() });
-      if (state.messages.length > 200) state.messages = state.messages.slice(-200);
-      await idbSet('messages', state.messages);
-      await addMemories(res.new_memories);
-      await addLexicon(res.picked_words);
-
-      setMood(mood);
-      setBubble(reply);
-      renderChat();
-      setStatus('online');
-      syncPushSafe();
-      speakText(reading, () => {
-        if (state.liveMode) resumeVadListening(750);
-        else resetAutoTimer();
-      });
+      transcript = String(sttRes.transcript || '').trim();
     } catch (err) {
+      state.busy = false;
+      $('btnSend').disabled = false;
       setStatus('error');
       setMood('surprised');
       setBubble(`音声の通信エラーが出ちゃったスシねぇ〜 (${err.message})`);
       if (state.liveMode && !state.speaking) {
         resumeVadListening(450);
       }
-    } finally {
-      state.busy = false;
-      $('btnSend').disabled = false;
+      return;
     }
+
+    state.busy = false;
+    $('btnSend').disabled = false;
+
+    if (!transcript) {
+      setMood('normal');
+      setStatus('online');
+      if (state.liveMode) resumeVadListening(450);
+      return;
+    }
+
+    if (!state.settings.voiceAutoSend) {
+      $('chatInput').value = transcript;
+      setMood('normal');
+      setStatus('online');
+      stopLiveMode();
+      return;
+    }
+
+    if (state.liveMode) setLiveStatus('トロが考え中…');
+    await sendMessage(transcript);
   }
 
   function buildAutoPrompt() {
@@ -3041,6 +3035,11 @@
   }
 
   function bindEvents() {
+    $('btnSend').addEventListener('pointerdown', (e) => {
+      // Prevent chatInput blur from shifting layout before click/submit fires on iOS Safari
+      e.preventDefault();
+    });
+
     $('chatForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const input = $('chatInput');
