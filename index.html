@@ -959,6 +959,7 @@
           <label for="setAutoInterval">自律思考の間隔</label>
           <select id="setAutoInterval">
             <option value="0">オフ</option>
+            <option value="5">5秒ごと</option>
             <option value="15">15秒ごと</option>
             <option value="30">30秒ごと</option>
             <option value="60">1分ごと</option>
@@ -1180,7 +1181,11 @@
     restartTimer: null,
     speakFallbackTimer: null,
     autoTimer: null,
-    lastSyncAt: 0
+    lastSyncAt: 0,
+    autoStreak: 0,
+    currentTopic: '',
+    topicTurns: 0,
+    recentTopics: []
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1397,7 +1402,8 @@
       const item = document.createElement('div');
       item.className = 'card-item';
       const left = document.createElement('div');
-      left.innerHTML = `<strong>${MOODS[th.mood] || '通常'}</strong><br>`;
+      const topicTag = th.topic ? ` <span style="font-size:0.74rem;color:var(--text-sub);font-weight:500;">#${String(th.topic).replace(/[<>&"]/g, '')}</span>` : '';
+      left.innerHTML = `<strong>${MOODS[th.mood] || '通常'}</strong>${topicTag}<br>`;
       const t1 = document.createElement('div');
       t1.textContent = th.thought;
       left.appendChild(t1);
@@ -2073,7 +2079,7 @@
     return false;
   }
 
-  async function callGemini(systemPrompt, userPrompt, audioPart = null) {
+  async function callGemini(systemPrompt, userPrompt, audioPart = null, temperature = 0.85) {
     const key = cleanInput(state.settings.geminiKey);
     const model = cleanInput(state.settings.geminiModel) || 'gemini-3.5-flash-lite';
     if (!key) throw new Error('NO_KEY');
@@ -2088,7 +2094,7 @@
       contents: [{ role: 'user', parts }],
       generationConfig: {
         responseMimeType: 'application/json',
-        temperature: 0.85
+        temperature
       }
     };
     const res = await fetch(url, {
@@ -2142,6 +2148,8 @@
     setStatus('thinking');
     setMood('thinking');
 
+    state.autoStreak = 0;
+    state.topicTurns = 0;
     state.messages.push({ id: Date.now(), role: 'user', text: text.trim(), ts: Date.now() });
     if (state.messages.length > 200) state.messages = state.messages.slice(-200);
     await idbSet('messages', state.messages);
@@ -2175,6 +2183,7 @@
       syncPushSafe();
       speakText(reading, () => {
         if (state.liveMode) resumeVadListening(750);
+        else resetAutoTimer();
       });
     } catch (err) {
       setStatus('error');
@@ -2238,6 +2247,8 @@
         return;
       }
 
+      state.autoStreak = 0;
+      state.topicTurns = 0;
       state.messages.push({ id: Date.now(), role: 'user', text: transcript, ts: Date.now() });
       const reply = res.reply || '……ちょっと考えがまとまらなかったスシねぇ〜。';
       const reading = String(res.reading || '').trim() || reply;
@@ -2254,6 +2265,7 @@
       syncPushSafe();
       speakText(reading, () => {
         if (state.liveMode) resumeVadListening(750);
+        else resetAutoTimer();
       });
     } catch (err) {
       setStatus('error');
@@ -2268,6 +2280,60 @@
     }
   }
 
+  function buildAutoPrompt() {
+    const now = new Date().toLocaleString('ja-JP', { hour12: false });
+    const lastThought = state.thoughts.length ? state.thoughts[state.thoughts.length - 1] : null;
+    const streak = state.autoStreak;
+    const mustSwitch = state.topicTurns >= 2;
+    const bannedList = [...state.recentTopics];
+    if (mustSwitch && state.currentTopic && !bannedList.includes(state.currentTopic)) {
+      bannedList.push(state.currentTopic);
+    }
+    const bannedText = bannedList.length ? bannedList.slice(-8).join('、') : 'なし';
+
+    const freshAngles = [
+      '今の時間帯や季節からふと浮かんだ雑談・あるある',
+      'トロ自身のお寿司としての勝手な妄想や日常の疑問',
+      'ユーザーに投げかけたくなるくだらない究極の二択',
+      'ふと思いついたどうでもいい仮説やライフハック',
+      'ネットやSNSで見かけそうな小ネタ・ミーム寄りの雑談',
+      'もし急に大金が手に入ったり異世界転生したらどうするかの妄想'
+    ];
+
+    let modeInstruction = '';
+    let contextBlock = `現在日時: ${now}`;
+
+    if (streak === 0 && state.messages.length) {
+      const recentChat = state.messages.slice(-4)
+        .map((m) => `${m.role === 'user' ? 'ユーザー' : state.settings.naviName}: ${m.text}`)
+        .join('\n');
+      contextBlock += `\n\n【直近の会話】\n${recentChat}`;
+      modeInstruction = '直前の会話から少し視点をずらして、別の切り口やちょっとした連想を広げて話しかけてください。単なる言い換えは禁止です。';
+    } else if (!mustSwitch && streak === 1 && lastThought) {
+      contextBlock += `\n\n【前回の自分の思考】\n話題: ${lastThought.topic || state.currentTopic || '不明'}\n内心: ${lastThought.thought}\n発言: ${lastThought.utterance}`;
+      modeInstruction = '前回の自分の発言の隅っこにある細かい要素から連想ゲームをして、少し違う方向へ話題を発展させてください。前回の言い換えは禁止です。';
+    } else {
+      const modes = ['jump', 'fresh'];
+      if (state.memories.length) modes.push('memory');
+      const pick = modes[Math.floor(Math.random() * modes.length)];
+
+      if (pick === 'jump' && lastThought) {
+        contextBlock += `\n\n【前回の自分の発言（連想の出発点のみ）】\n${lastThought.utterance}`;
+        modeInstruction = '前回の話題は完全に終了です。前回の発言の中にある小さな単語を1つだけ踏み台にして、連想ゲームでまったく別ジャンルの新しい話題へジャンプしてください。元の話題には戻らないでください。';
+      } else if (pick === 'memory' && state.memories.length) {
+        const mem = state.memories[Math.floor(Math.random() * state.memories.length)];
+        contextBlock += `\n\n【ふと思い出した記憶メモ】\n- ${mem.text}`;
+        modeInstruction = '直前の話題は完全に忘れて、上の記憶メモ1つだけをきっかけに新しい雑談を始めてください。';
+      } else {
+        const angle = freshAngles[Math.floor(Math.random() * freshAngles.length)];
+        modeInstruction = `直前の話題は完全に忘れて、次の切り口からまったく新しい独り言や話題を始めてください。\n切り口: ${angle}`;
+      }
+    }
+
+    contextBlock += `\n\n【すでに話し終わった禁止トピック（絶対に出さない）】\n${bannedText}`;
+    return { contextBlock, modeInstruction, mustSwitch };
+  }
+
   async function thinkAutonomously(manual = false) {
     if (state.busy) return;
     if (!cleanInput(state.settings.geminiKey)) {
@@ -2277,17 +2343,21 @@
       }
       return;
     }
+    clearTimeout(state.autoTimer);
+    state.autoTimer = null;
     state.busy = true;
     setStatus('thinking');
     setMood('thinking');
 
+    const { contextBlock, modeInstruction, mustSwitch } = buildAutoPrompt();
     const sys = `あなたは「${state.settings.naviName}」という自律思考する相棒ナビです。
 性格・口調: ${state.settings.persona}
-現在の時間帯、記憶メモ、直近の会話をもとに、頭の中で少し考えてからユーザーへ自然な独り言や声かけを1つ作ってください。
+指示: ${modeInstruction}
 utteranceでは上記の「性格・口調」の設定に自然に従った一言にしてください。
 必ず以下のJSON形式のみで返答してください。
 {
-  "thought": "内心の思考プロセス（1〜2文）",
+  "topic": "今回の話題を表す短いキーワード（2〜10文字程度）",
+  "thought": "内心の思考プロセス（連想の流れがわかるように1〜2文）",
   "utterance": "画面に表示するユーザーへ話しかける短い一言（1〜2文）",
   "reading": "utteranceを音声読み上げ用に整形したテキスト。誤読されやすい漢字・ネットスラング・固有名詞・当て字・英単語だけをひらがなやカタカナに開き、自然な日本語として正しく読まれるようにする",
   "mood": "normal | happy | thinking | sleepy | surprised のいずれか",
@@ -2295,13 +2365,30 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
 }`;
 
     try {
-      const res = await callGemini(sys, `${buildContextBlock()}\n\n今はユーザーからの入力待ちです。自律的に思考してください。`);
+      const res = await callGemini(sys, `${contextBlock}\n\n今はユーザーからの入力待ちです。自律的に思考して話題を展開してください。`, null, 1.05);
+      const topic = String(res.topic || '').trim().slice(0, 20);
       const thought = res.thought || '今の状況をぼんやり考えている。';
       const utterance = res.utterance || '……ふと気になったんだけど、調子はどうスシねぇ〜？';
       const reading = String(res.reading || '').trim() || utterance;
       const mood = MOODS[res.mood] ? res.mood : 'normal';
 
-      state.thoughts.push({ id: Date.now(), thought, utterance, mood, ts: Date.now() });
+      if (topic) {
+        if (!mustSwitch && state.currentTopic && state.currentTopic === topic) {
+          state.topicTurns += 1;
+        } else {
+          if (state.currentTopic && !state.recentTopics.includes(state.currentTopic)) {
+            state.recentTopics.push(state.currentTopic);
+            if (state.recentTopics.length > 8) state.recentTopics = state.recentTopics.slice(-8);
+          }
+          state.currentTopic = topic;
+          state.topicTurns = 1;
+        }
+      } else {
+        state.topicTurns += 1;
+      }
+      state.autoStreak += 1;
+
+      state.thoughts.push({ id: Date.now(), topic, thought, utterance, mood, ts: Date.now() });
       if (state.thoughts.length > 60) state.thoughts = state.thoughts.slice(-60);
       await idbSet('thoughts', state.thoughts);
 
@@ -2312,27 +2399,34 @@ utteranceでは上記の「性格・口調」の設定に自然に従った一�
 
       setMood(mood);
       setBubble(utterance);
-      speakText(reading);
       renderChat();
       renderThoughts();
       setStatus('online');
       syncPushSafe();
+      speakText(reading, () => {
+        resetAutoTimer();
+      });
     } catch (err) {
       setStatus('error');
       if (manual) showToast(`思考エラー: ${err.message}`);
       setMood('normal');
+      resetAutoTimer();
     } finally {
       state.busy = false;
     }
   }
 
   function resetAutoTimer() {
-    clearInterval(state.autoTimer);
+    clearTimeout(state.autoTimer);
+    state.autoTimer = null;
     const secs = Number(state.settings.autoInterval) || 0;
     if (secs > 0) {
-      state.autoTimer = setInterval(() => {
+      state.autoTimer = setTimeout(() => {
+        state.autoTimer = null;
         if (document.visibilityState === 'visible' && !isUserActive()) {
           thinkAutonomously(false);
+        } else {
+          resetAutoTimer();
         }
       }, secs * 1000);
     }
