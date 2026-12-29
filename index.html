@@ -1070,6 +1070,8 @@
     mediaStream: null,
     audioCtx: null,
     audioSrc: null,
+    highpassFilter: null,
+    lowpassFilter: null,
     processor: null,
     silentGain: null,
     sampleRate: 48000,
@@ -1547,18 +1549,24 @@
     return out;
   }
 
-  function downsampleLinear(samples, srcRate, dstRate) {
-    if (srcRate === dstRate) return samples;
+  function downsampleBox(samples, srcRate, dstRate) {
+    if (srcRate <= dstRate) return samples;
     const ratio = srcRate / dstRate;
-    const newLen = Math.max(1, Math.round(samples.length / ratio));
+    const newLen = Math.max(1, Math.floor(samples.length / ratio));
     const out = new Float32Array(newLen);
-    for (let i = 0; i < newLen; i++) {
-      const pos = i * ratio;
-      const idx = Math.floor(pos);
-      const frac = pos - idx;
-      const s0 = samples[idx] || 0;
-      const s1 = samples[Math.min(idx + 1, samples.length - 1)] || 0;
-      out[i] = s0 + (s1 - s0) * frac;
+    let offsetResult = 0;
+    let offsetBuffer = 0;
+    while (offsetResult < newLen) {
+      const nextOffsetBuffer = Math.min(samples.length, Math.round((offsetResult + 1) * ratio));
+      let accum = 0;
+      let count = 0;
+      for (let i = offsetBuffer; i < nextOffsetBuffer; i++) {
+        accum += samples[i];
+        count++;
+      }
+      out[offsetResult] = count > 0 ? accum / count : 0;
+      offsetResult++;
+      offsetBuffer = nextOffsetBuffer;
     }
     return out;
   }
@@ -1594,11 +1602,11 @@
     return out;
   }
 
-  function encodeWav16k(samples, srcRate) {
-    const targetRate = 16000;
+  function encodeWav24k(samples, srcRate) {
+    const targetRate = srcRate > 24000 ? 24000 : srcRate;
     const trimmed = trimAndNormalizePcm(samples, srcRate);
     if (trimmed.length < Math.round(srcRate * 0.25)) return null;
-    const pcm = downsampleLinear(trimmed, srcRate, targetRate);
+    const pcm = downsampleBox(trimmed, srcRate, targetRate);
     const dataBytes = pcm.length * 2;
     const buf = new ArrayBuffer(44 + dataBytes);
     const view = new DataView(buf);
@@ -1648,6 +1656,14 @@
       try { state.processor.disconnect(); } catch {}
       state.processor = null;
     }
+    if (state.lowpassFilter) {
+      try { state.lowpassFilter.disconnect(); } catch {}
+      state.lowpassFilter = null;
+    }
+    if (state.highpassFilter) {
+      try { state.highpassFilter.disconnect(); } catch {}
+      state.highpassFilter = null;
+    }
     if (state.audioSrc) {
       try { state.audioSrc.disconnect(); } catch {}
       state.audioSrc = null;
@@ -1684,6 +1700,16 @@
       try { await ctx.resume(); } catch {}
     }
     const src = ctx.createMediaStreamSource(stream);
+    const highpass = ctx.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.value = 95;
+    highpass.Q.value = 0.7;
+
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.frequency.value = 10500;
+    lowpass.Q.value = 0.7;
+
     const processor = ctx.createScriptProcessor(4096, 1, 1);
     const silentGain = ctx.createGain();
     silentGain.gain.value = 0;
@@ -1692,6 +1718,8 @@
     state.mediaStream = stream;
     state.audioCtx = ctx;
     state.audioSrc = src;
+    state.highpassFilter = highpass;
+    state.lowpassFilter = lowpass;
     state.processor = processor;
     state.silentGain = silentGain;
     state.noiseFloor = 0.012;
@@ -1755,7 +1783,9 @@
       }
     };
 
-    src.connect(processor);
+    src.connect(highpass);
+    highpass.connect(lowpass);
+    lowpass.connect(processor);
     processor.connect(silentGain);
     silentGain.connect(ctx.destination);
   }
@@ -1794,7 +1824,7 @@
 
     try {
       const merged = mergeFloat32(chunks, totalSamples);
-      const wavBuf = encodeWav16k(merged, srcRate);
+      const wavBuf = encodeWav24k(merged, srcRate);
       if (!wavBuf) {
         if (state.liveMode) resumeVadListening(250);
         return;
