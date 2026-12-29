@@ -484,6 +484,64 @@
     animation: pulse 1.1s infinite;
   }
 
+  .live-bar {
+    display: none;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 14px;
+    background: rgba(0, 137, 123, 0.1);
+    border-top: 1px solid var(--border);
+    font-size: 0.78rem;
+    color: var(--text);
+    flex-shrink: 0;
+  }
+
+  .live-bar.show {
+    display: flex;
+  }
+
+  .live-label {
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .vu-track {
+    flex: 1;
+    height: 7px;
+    border-radius: 999px;
+    background: rgba(0, 77, 64, 0.14);
+    overflow: hidden;
+  }
+
+  .vu-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: var(--teal-btn);
+    transition: width 0.06s linear, background 0.15s;
+  }
+
+  .vu-fill.active {
+    background: #ef5350;
+  }
+
+  .live-send-btn {
+    border: none;
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    background: var(--teal-btn);
+    color: #fff;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .live-send-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
   .preset-row {
     display: flex;
     gap: 6px;
@@ -762,6 +820,11 @@
 
   <main class="chat-panel">
     <div class="chat-log" id="chatLog"></div>
+    <div class="live-bar" id="liveBar">
+      <span class="live-label" id="liveLabel">待機中…</span>
+      <div class="vu-track"><div class="vu-fill" id="vuFill"></div></div>
+      <button class="live-send-btn" id="btnLiveCommit" type="button" disabled>今すぐ送信</button>
+    </div>
     <form class="input-bar" id="chatForm">
       <button class="btn btn-sub btn-mic" id="btnMic" type="button" aria-label="音声入力">🎤</button>
       <textarea id="chatInput" rows="1" placeholder="メッセージを入力…"></textarea>
@@ -1002,9 +1065,17 @@
     inputFocused: false,
     liveMode: false,
     listening: false,
+    recording: false,
     speaking: false,
-    recognition: null,
-    silenceTimer: null,
+    mediaStream: null,
+    audioCtx: null,
+    analyser: null,
+    recorder: null,
+    recChunks: [],
+    recStartedAt: 0,
+    lastVoiceAt: 0,
+    noiseFloor: 0.012,
+    vadRaf: null,
     restartTimer: null,
     speakFallbackTimer: null,
     autoTimer: null,
@@ -1364,13 +1435,27 @@
     btn.textContent = on ? '音声ON' : '音声';
   }
 
+  function setLiveStatus(text) {
+    const lbl = $('liveLabel');
+    if (lbl) lbl.textContent = text;
+    const commitBtn = $('btnLiveCommit');
+    if (commitBtn) commitBtn.disabled = !state.recording;
+  }
+
   function updateMicUI() {
     const btn = $('btnMic');
-    if (!btn) return;
-    btn.classList.toggle('live', state.liveMode);
-    btn.classList.toggle('listening', state.listening);
-    btn.textContent = state.liveMode ? '⏹' : '🎤';
-    btn.setAttribute('aria-label', state.liveMode ? '連続会話を終了' : '連続音声会話');
+    const bar = $('liveBar');
+    if (btn) {
+      btn.classList.toggle('live', state.liveMode);
+      btn.classList.toggle('listening', state.recording);
+      btn.textContent = state.liveMode ? '⏹' : '🎤';
+      btn.setAttribute('aria-label', state.liveMode ? '連続会話を終了' : '連続音声会話');
+    }
+    if (bar) {
+      bar.classList.toggle('show', state.liveMode);
+    }
+    const commitBtn = $('btnLiveCommit');
+    if (commitBtn) commitBtn.disabled = !state.recording;
   }
 
   function unlockSpeechSynthesis() {
@@ -1419,15 +1504,15 @@
       uttr.onend = finish;
       uttr.onerror = finish;
       state.speaking = true;
+      if (state.liveMode) setLiveStatus('トロが話し中…');
       window.speechSynthesis.speak(uttr);
 
-      // iOS Safari fallback in case onend is dropped
-      const estMs = Math.max(2500, Math.min(18000, Math.round((text.length * 190) / (uttr.rate || 1)) + 1500));
+      const estMs = Math.max(2200, Math.min(18000, Math.round((text.length * 185) / (uttr.rate || 1)) + 1400));
       state.speakFallbackTimer = setTimeout(() => {
         if (!window.speechSynthesis.speaking) {
           finish();
         } else {
-          state.speakFallbackTimer = setTimeout(finish, 4000);
+          state.speakFallbackTimer = setTimeout(finish, 3500);
         }
       }, estMs);
     } catch {
@@ -1436,174 +1521,285 @@
     }
   }
 
-  function stopMicOnly() {
-    clearTimeout(state.silenceTimer);
-    clearTimeout(state.restartTimer);
-    const rec = state.recognition;
-    state.recognition = null;
-    state.listening = false;
-    if (rec) {
-      rec.onresult = null;
-      rec.onerror = null;
-      rec.onend = null;
-      try { rec.abort(); } catch {
-        try { rec.stop(); } catch {}
-      }
+  function pickAudioMimeType() {
+    if (typeof MediaRecorder === 'undefined') return '';
+    const candidates = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+      'audio/aac'
+    ];
+    for (const t of candidates) {
+      try {
+        if (MediaRecorder.isTypeSupported(t)) return t;
+      } catch {}
+    }
+    return '';
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = reject;
+      reader.onloadend = () => {
+        const res = String(reader.result || '');
+        const idx = res.indexOf(',');
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function abortActiveRecorder() {
+    const rec = state.recorder;
+    state.recorder = null;
+    state.recording = false;
+    state.recChunks = [];
+    if (rec && rec.state !== 'inactive') {
+      rec.ondataavailable = null;
+      rec.onstop = null;
+      try { rec.stop(); } catch {}
     }
     updateMicUI();
   }
 
   function stopLiveMode() {
     state.liveMode = false;
-    stopMicOnly();
+    state.listening = false;
+    clearTimeout(state.restartTimer);
+    if (state.vadRaf) {
+      cancelAnimationFrame(state.vadRaf);
+      state.vadRaf = null;
+    }
+    abortActiveRecorder();
     stopSpeaking();
+    if (state.mediaStream) {
+      state.mediaStream.getTracks().forEach((tr) => { try { tr.stop(); } catch {} });
+      state.mediaStream = null;
+    }
+    if (state.audioCtx) {
+      try { state.audioCtx.close(); } catch {}
+      state.audioCtx = null;
+      state.analyser = null;
+    }
+    const vu = $('vuFill');
+    if (vu) { vu.style.width = '0%'; vu.classList.remove('active'); }
     $('chatInput').placeholder = 'メッセージを入力…';
     updateMicUI();
   }
 
-  function scheduleLiveListen(delayMs = 450) {
-    clearTimeout(state.restartTimer);
-    if (!state.liveMode) return;
-    state.restartTimer = setTimeout(() => {
-      if (state.liveMode && !state.busy && !state.speaking && !state.listening) {
-        startListeningOnce();
-      }
-    }, delayMs);
-  }
-
-  function startListeningOnce() {
-    if (!state.liveMode || state.busy || state.speaking) return;
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      stopLiveMode();
-      showToast('このブラウザは音声入力に対応していません');
+  function finishRecordingAndSend() {
+    const rec = state.recorder;
+    if (!rec || rec.state === 'inactive') return;
+    const duration = Date.now() - state.recStartedAt;
+    state.recording = false;
+    state.listening = false;
+    updateMicUI();
+    if (duration < 350) {
+      abortActiveRecorder();
+      if (state.liveMode) resumeVadListening(150);
       return;
     }
+    setLiveStatus('音声を処理中…');
+    try { rec.stop(); } catch {
+      abortActiveRecorder();
+      if (state.liveMode) resumeVadListening(300);
+    }
+  }
 
-    stopMicOnly();
-    const rec = new SR();
-    rec.lang = 'ja-JP';
-    rec.interimResults = true;
-    rec.continuous = false;
-    rec.maxAlternatives = 1;
-    state.recognition = rec;
-    state.listening = true;
-    $('chatInput').placeholder = '聞き取り中…（話しかけてね）';
+  function beginChunkRecording() {
+    if (!state.mediaStream || state.recording || state.busy || state.speaking) return;
+    const mimeType = pickAudioMimeType();
+    let rec;
+    try {
+      rec = mimeType ? new MediaRecorder(state.mediaStream, { mimeType }) : new MediaRecorder(state.mediaStream);
+    } catch {
+      try { rec = new MediaRecorder(state.mediaStream); } catch { return; }
+    }
+    state.recorder = rec;
+    state.recChunks = [];
+    state.recording = true;
+    state.recStartedAt = Date.now();
+    state.lastVoiceAt = Date.now();
+    setLiveStatus('聞き取り中…');
     updateMicUI();
 
-    let finalTranscript = '';
-    let latestText = '';
-    let committed = false;
-
-    const commitAndSend = () => {
-      if (committed) return;
-      committed = true;
-      clearTimeout(state.silenceTimer);
-      const text = latestText.trim();
-      stopMicOnly();
-      if (!text) {
-        if (state.liveMode) scheduleLiveListen(350);
-        return;
-      }
-      if (state.settings.voiceAutoSend) {
-        $('chatInput').value = '';
-        sendMessage(text);
-      } else {
-        $('chatInput').value = text;
-        stopLiveMode();
-      }
+    rec.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) state.recChunks.push(e.data);
     };
 
-    rec.onresult = (e) => {
-      let interim = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const t = e.results[i][0].transcript;
-        if (e.results[i].isFinal) {
-          finalTranscript += t;
-        } else {
-          interim += t;
-        }
-      }
-      latestText = (finalTranscript + interim).trim();
-      $('chatInput').value = latestText;
-
-      clearTimeout(state.silenceTimer);
-      if (latestText) {
-        // Commit quickly after 1.2s of silence so iOS doesn't hang
-        state.silenceTimer = setTimeout(commitAndSend, 1200);
-      }
-    };
-
-    rec.onerror = (e) => {
-      const err = e.error;
-      if (err === 'not-allowed' || err === 'service-not-allowed') {
-        stopLiveMode();
-        showToast('マイクの許可が必要です（HTTPS環境で確認してください）');
+    rec.onstop = async () => {
+      const chunks = state.recChunks;
+      state.recChunks = [];
+      state.recorder = null;
+      state.recording = false;
+      updateMicUI();
+      if (!state.liveMode) return;
+      if (!chunks.length) {
+        resumeVadListening(200);
         return;
       }
-      if (err === 'no-speech' || err === 'aborted' || err === 'audio-capture' || err === 'network') {
-        stopMicOnly();
-        if (state.liveMode) scheduleLiveListen(500);
+      const rawType = (rec.mimeType || chunks[0].type || 'audio/mp4').split(';')[0];
+      const blob = new Blob(chunks, { type: rawType });
+      if (blob.size < 800) {
+        resumeVadListening(200);
         return;
       }
-      stopMicOnly();
-      if (state.liveMode) scheduleLiveListen(700);
-    };
-
-    rec.onend = () => {
-      if (committed) return;
-      if (latestText.trim()) {
-        commitAndSend();
-      } else {
-        stopMicOnly();
-        if (state.liveMode) scheduleLiveListen(350);
+      try {
+        const b64 = await blobToBase64(blob);
+        await sendAudioMessage(b64, rawType);
+      } catch {
+        resumeVadListening(400);
       }
     };
 
     try {
-      rec.start();
+      rec.start(250);
     } catch {
-      stopMicOnly();
-      if (state.liveMode) scheduleLiveListen(600);
+      state.recorder = null;
+      state.recording = false;
+      updateMicUI();
     }
   }
 
-  function toggleMic() {
+  function resumeVadListening(delayMs = 350) {
+    clearTimeout(state.restartTimer);
+    if (!state.liveMode) return;
+    state.restartTimer = setTimeout(() => {
+      if (!state.liveMode || state.busy || state.speaking) return;
+      if (state.audioCtx && state.audioCtx.state === 'suspended') {
+        state.audioCtx.resume().catch(() => {});
+      }
+      state.listening = true;
+      setLiveStatus('話しかけてね…');
+      updateMicUI();
+    }, delayMs);
+  }
+
+  function startVadLoop() {
+    if (!state.analyser) return;
+    const buf = new Uint8Array(state.analyser.fftSize);
+    const loop = () => {
+      if (!state.liveMode || !state.analyser) return;
+      state.vadRaf = requestAnimationFrame(loop);
+
+      const vu = $('vuFill');
+      if (state.busy || state.speaking || !state.listening) {
+        if (vu) { vu.style.width = '0%'; vu.classList.remove('active'); }
+        return;
+      }
+
+      state.analyser.getByteTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) {
+        const v = (buf[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / buf.length);
+
+      // Slowly adapt ambient noise floor when not recording
+      if (!state.recording) {
+        state.noiseFloor = state.noiseFloor * 0.96 + Math.min(rms, 0.04) * 0.04;
+      }
+      const threshold = Math.max(0.018, Math.min(0.06, state.noiseFloor * 2.3 + 0.008));
+
+      if (vu) {
+        const pct = Math.min(100, Math.round((rms / 0.12) * 100));
+        vu.style.width = `${pct}%`;
+        vu.classList.toggle('active', rms >= threshold || state.recording);
+      }
+
+      const now = Date.now();
+      if (!state.recording) {
+        if (rms >= threshold) {
+          beginChunkRecording();
+        }
+      } else {
+        if (rms >= threshold * 0.78) {
+          state.lastVoiceAt = now;
+        }
+        const silentMs = now - state.lastVoiceAt;
+        const totalMs = now - state.recStartedAt;
+        if (silentMs >= 1250 || totalMs >= 20000) {
+          finishRecordingAndSend();
+        }
+      }
+    };
+    state.vadRaf = requestAnimationFrame(loop);
+  }
+
+  async function toggleMic() {
     if (state.liveMode) {
       stopLiveMode();
       showToast('連続会話を終了しました');
       return;
     }
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      showToast('このブラウザは音声入力に対応していません');
+    if (!cleanInput(state.settings.geminiKey)) {
+      setMood('surprised');
+      setBubble('設定から Gemini API Key を登録してほしいスシねぇ〜。');
       return;
     }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+      showToast('このブラウザは連続音声会話に対応していません');
+      return;
+    }
+
     stopSpeaking();
     unlockSpeechSynthesis();
-    state.liveMode = true;
-    updateMicUI();
-    showToast('連続会話オン（話しかけてね）');
-    // Slight delay after canceling speechSynthesis to avoid iOS audio session clash
-    scheduleLiveListen(180);
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        }
+      });
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AC();
+      if (ctx.state === 'suspended') await ctx.resume();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      src.connect(analyser);
+
+      state.mediaStream = stream;
+      state.audioCtx = ctx;
+      state.analyser = analyser;
+      state.noiseFloor = 0.012;
+      state.liveMode = true;
+      state.listening = true;
+      $('chatInput').placeholder = '連続会話中…';
+      setLiveStatus('話しかけてね…');
+      updateMicUI();
+      startVadLoop();
+      showToast('連続会話オン（そのまま話しかけてね）');
+    } catch {
+      stopLiveMode();
+      showToast('マイクの許可が必要です（HTTPS環境で確認してください）');
+    }
   }
 
   function isUserActive() {
-    if (state.busy || state.inputFocused || state.liveMode || state.listening || state.speaking) return true;
+    if (state.busy || state.inputFocused || state.liveMode || state.listening || state.recording || state.speaking) return true;
     if ($('chatInput').value.trim().length > 0) return true;
     if ($('dlgSettings').open || $('dlgMemories').open || $('dlgThoughts').open) return true;
     return false;
   }
 
-  async function callGemini(systemPrompt, userPrompt) {
+  async function callGemini(systemPrompt, userPrompt, audioPart = null) {
     const key = cleanInput(state.settings.geminiKey);
     const model = cleanInput(state.settings.geminiModel) || 'gemini-3.5-flash-lite';
     if (!key) throw new Error('NO_KEY');
 
+    const parts = [{ text: userPrompt }];
+    if (audioPart) {
+      parts.push({ inlineData: { mimeType: audioPart.mimeType, data: audioPart.data } });
+    }
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
     const payload = {
       systemInstruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+      contents: [{ role: 'user', parts }],
       generationConfig: {
         responseMimeType: 'application/json',
         temperature: 0.85
@@ -1690,7 +1886,7 @@
       setStatus('online');
       syncPushSafe();
       speakText(reply, () => {
-        if (state.liveMode) scheduleLiveListen(450);
+        if (state.liveMode) resumeVadListening(400);
       });
     } catch (err) {
       setStatus('error');
@@ -1704,7 +1900,79 @@
       state.busy = false;
       $('btnSend').disabled = false;
       if (state.liveMode && !state.speaking) {
-        scheduleLiveListen(800);
+        resumeVadListening(600);
+      }
+    }
+  }
+
+  async function sendAudioMessage(base64Audio, mimeType) {
+    if (state.busy) return;
+    state.busy = true;
+    $('btnSend').disabled = true;
+    setStatus('thinking');
+    setMood('thinking');
+    if (state.liveMode) setLiveStatus('トロが考え中…');
+
+    const sys = `あなたは「${state.settings.naviName}」という相棒ナビです。
+性格・口調: ${state.settings.persona}
+添付された音声はユーザーからの話しかけです。音声を正確に聞き取って文字起こしし、指定された口調と語尾（「○○スシねぇ〜」ベース）を徹底して、会話の節々で文脈に合うネットミームやネットスラングを自然に織り交ぜて返答してください。
+もし音声が無音・雑音・環境音のみで人の発話がない場合は、transcript を空文字 "" にしてください。
+必ず以下のJSON形式のみで返答してください。
+{
+  "transcript": "ユーザーの音声を文字起こしした日本語テキスト（発話がなければ空文字）",
+  "reply": "ユーザーへの返答（1〜3文で簡潔に）",
+  "mood": "normal | happy | thinking | sleepy | surprised のいずれか",
+  "new_memories": ["今後も覚えておくべきユーザーの好み・予定・事実があれば短い文で配列に入れる。なければ空配列"]
+}`;
+
+    try {
+      const res = await callGemini(
+        sys,
+        `${buildContextBlock()}
+
+添付した音声を聞いて、ユーザーに返答してください。`,
+        { mimeType, data: base64Audio }
+      );
+      const transcript = String(res.transcript || '').trim();
+      if (!transcript) {
+        setMood('normal');
+        setStatus('online');
+        return;
+      }
+
+      if (!state.settings.voiceAutoSend) {
+        $('chatInput').value = transcript;
+        setMood('normal');
+        setStatus('online');
+        stopLiveMode();
+        return;
+      }
+
+      state.messages.push({ id: Date.now(), role: 'user', text: transcript, ts: Date.now() });
+      const reply = res.reply || '……ちょっと考えがまとまらなかったスシねぇ〜。';
+      const mood = MOODS[res.mood] ? res.mood : 'normal';
+      state.messages.push({ id: Date.now() + 1, role: 'navi', text: reply, ts: Date.now() });
+      if (state.messages.length > 200) state.messages = state.messages.slice(-200);
+      await idbSet('messages', state.messages);
+      await addMemories(res.new_memories);
+
+      setMood(mood);
+      setBubble(reply);
+      renderChat();
+      setStatus('online');
+      syncPushSafe();
+      speakText(reply, () => {
+        if (state.liveMode) resumeVadListening(400);
+      });
+    } catch (err) {
+      setStatus('error');
+      setMood('surprised');
+      setBubble(`音声の通信エラーが出ちゃったスシねぇ〜 (${err.message})`);
+    } finally {
+      state.busy = false;
+      $('btnSend').disabled = false;
+      if (state.liveMode && !state.speaking) {
+        resumeVadListening(450);
       }
     }
   }
@@ -2130,6 +2398,7 @@ utteranceでは指定された口調と語尾（「○○スシねぇ〜」ベ�
     });
 
     $('btnMic').addEventListener('click', toggleMic);
+    $('btnLiveCommit').addEventListener('click', finishRecordingAndSend);
 
     $('setVoicePitch').addEventListener('input', (e) => {
       $('valVoicePitch').textContent = e.target.value;
