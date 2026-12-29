@@ -1613,66 +1613,59 @@
     clearTimeout(state.speakFallbackTimer);
     if (!state.settings.voiceEnabled || !text || !('speechSynthesis' in window)) {
       state.speaking = false;
+      updateNaviMotionClasses();
       if (onDone) onDone();
       return;
     }
     try {
       const synth = window.speechSynthesis;
-      const wasActive = synth.speaking || synth.pending;
-      if (wasActive) {
+      if (synth.speaking || synth.pending) {
         synth.cancel();
       }
+      if (synth.paused) {
+        try { synth.resume(); } catch {}
+      }
+      const clean = String(text).trim();
+      const uttr = new SpeechSynthesisUtterance(clean);
+      uttr.lang = 'ja-JP';
+      uttr.pitch = Number(state.settings.voicePitch) || 1.25;
+      uttr.rate = Number(state.settings.voiceRate) || 1.1;
+      const voices = synth.getVoices() || [];
+      const jaVoices = voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('ja'));
+      const picked = state.settings.voiceName
+        ? jaVoices.find((v) => v.name === state.settings.voiceName)
+        : null;
+      const jaVoice = picked || jaVoices[0];
+      if (jaVoice) uttr.voice = jaVoice;
+
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(state.speakFallbackTimer);
+        state.speaking = false;
+        updateNaviMotionClasses();
+        if (onDone) onDone();
+      };
+
+      uttr.onend = finish;
+      uttr.onerror = finish;
       state.speaking = true;
       updateNaviMotionClasses();
       if (state.liveMode) setLiveStatus('トロが話し中…');
+      synth.speak(uttr);
 
-      const startDelay = wasActive ? 160 : 120;
-      state.speakStartTimer = setTimeout(() => {
-        try {
-          const clean = String(text).trim();
-          // Prepend a brief punctuation pause so iOS audio route warms up before the first syllable
-          const padded = /^[、。…\s]/.test(clean) ? clean : `、${clean}`;
-          const uttr = new SpeechSynthesisUtterance(padded);
-          uttr.lang = 'ja-JP';
-          uttr.pitch = Number(state.settings.voicePitch) || 1.25;
-          uttr.rate = Number(state.settings.voiceRate) || 1.1;
-          const voices = synth.getVoices() || [];
-          const jaVoices = voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('ja'));
-          const picked = state.settings.voiceName
-            ? jaVoices.find((v) => v.name === state.settings.voiceName)
-            : null;
-          const jaVoice = picked || jaVoices[0];
-          if (jaVoice) uttr.voice = jaVoice;
-
-          let finished = false;
-          const finish = () => {
-            if (finished) return;
-            finished = true;
-            clearTimeout(state.speakFallbackTimer);
-            state.speaking = false;
-            updateNaviMotionClasses();
-            if (onDone) onDone();
-          };
-
-          uttr.onend = finish;
-          uttr.onerror = finish;
-          synth.speak(uttr);
-
-          const estMs = Math.max(2400, Math.min(18000, Math.round((clean.length * 185) / (uttr.rate || 1)) + 1600));
-          state.speakFallbackTimer = setTimeout(() => {
-            if (!synth.speaking) {
-              finish();
-            } else {
-              state.speakFallbackTimer = setTimeout(finish, 3500);
-            }
-          }, estMs);
-        } catch {
-          state.speaking = false;
-          if (onDone) onDone();
+      const estMs = Math.max(2400, Math.min(18000, Math.round((clean.length * 185) / (uttr.rate || 1)) + 1600));
+      state.speakFallbackTimer = setTimeout(() => {
+        if (!synth.speaking) {
+          finish();
+        } else {
+          state.speakFallbackTimer = setTimeout(finish, 3500);
         }
-      }, startDelay);
+      }, estMs);
     } catch {
       state.speaking = false;
+      updateNaviMotionClasses();
       if (onDone) onDone();
     }
   }
@@ -1791,6 +1784,18 @@
     state.pcmSamples = 0;
     state.currentRms = 0;
     updateMicUI();
+  }
+
+  function pauseMicPipeline() {
+    resetPcmBuffers();
+    if (state.mediaStream) {
+      state.mediaStream.getAudioTracks().forEach((tr) => { tr.enabled = false; });
+    }
+    if (state.audioCtx && state.audioCtx.state === 'running') {
+      state.audioCtx.suspend().catch(() => {});
+    }
+    const vu = $('vuFill');
+    if (vu) { vu.style.width = '0%'; vu.classList.remove('active'); }
   }
 
   function releaseMicPipeline() {
@@ -1967,8 +1972,8 @@
     }
 
     setLiveStatus('音声を処理中…');
-    // Release mic before Gemini response + speechSynthesis to prevent iOS audio session mute
-    releaseMicPipeline();
+    // Pause mic tracks & AudioContext without stopping stream so iOS does not re-prompt permission
+    pauseMicPipeline();
 
     try {
       const merged = mergeFloat32(chunks, totalSamples);
@@ -1984,7 +1989,7 @@
     }
   }
 
-  function resumeVadListening(delayMs = 450) {
+  function resumeVadListening(delayMs = 350) {
     clearTimeout(state.restartTimer);
     if (!state.liveMode) return;
     setLiveStatus('マイク準備中…');
@@ -1992,16 +1997,20 @@
       if (!state.liveMode || state.busy || state.speaking) return;
       try {
         const track = state.mediaStream && state.mediaStream.getAudioTracks()[0];
-        const needsReopen = !state.mediaStream || !state.audioCtx || !state.processor
-          || !track || track.readyState !== 'live' || track.muted
-          || state.audioCtx.state !== 'running';
-        if (needsReopen) {
+        if (track && track.readyState === 'live' && state.audioCtx && state.processor) {
+          track.enabled = true;
+          if (state.audioCtx.state === 'suspended') {
+            await state.audioCtx.resume();
+          }
+        } else {
           await openMicPipeline();
         }
         if (!state.liveMode || state.busy || state.speaking) return;
+        state.noiseFloor = 0.012;
         state.listening = true;
         setLiveStatus('話しかけてね…');
         updateMicUI();
+        updateNaviMotionClasses();
         startVuLoop();
       } catch {
         if (!state.liveMode) return;
