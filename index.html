@@ -1235,8 +1235,17 @@
     recentTopics: [],
     memoryTab: 'events',
     turnsSinceReflect: 0,
+    importanceSinceReflect: 0,
     reflecting: false
   };
+
+  const REFLECT_IMPORTANCE_THRESHOLD = 12;
+  const REFLECT_MAX_TURNS = 8;
+
+  function shouldAutoReflect() {
+    return state.importanceSinceReflect >= REFLECT_IMPORTANCE_THRESHOLD
+      || state.turnsSinceReflect >= REFLECT_MAX_TURNS;
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -2231,19 +2240,19 @@
 
   function scoreMemory(mem, queryText) {
     const now = Date.now();
-    const ageHours = Math.max(0, (now - (mem.lastUsed || mem.ts)) / 3600000);
-    const recency = 1 / (1 + ageHours / 48);
+    const ageHours = Math.max(0, (now - (mem.ts || now)) / 3600000);
+    const recency = Math.exp(-ageHours / 36);
     const imp = (mem.importance || 3) / 5;
-    const freq = Math.min(1, (mem.hits || 0) / 8);
     let rel = 0;
     if (queryText) {
       const tokens = String(queryText).match(/[一-龥ぁ-んァ-ヶーa-zA-Z0-9]{2,}/g) || [];
-      for (const tk of tokens.slice(0, 12)) {
-        if (mem.text.includes(tk)) rel += 0.35;
+      const unique = [...new Set(tokens)].slice(0, 12);
+      for (const tk of unique) {
+        if (mem.text.includes(tk)) rel += 0.45;
       }
-      rel = Math.min(1.2, rel);
+      rel = Math.min(1.5, rel);
     }
-    return recency * 0.35 + imp * 0.4 + freq * 0.15 + rel;
+    return recency * 0.45 + imp * 0.35 + rel;
   }
 
   function selectRelevantMemories(queryText = '', limit = 12, touch = false) {
@@ -2254,10 +2263,8 @@
       .slice(0, limit)
       .map((x) => x.m);
     if (touch && ranked.length) {
-      const now = Date.now();
       for (const m of ranked) {
         m.hits = (m.hits || 0) + 1;
-        m.lastUsed = now;
       }
       idbSet('memories', state.memories);
     }
@@ -2286,9 +2293,10 @@
     return `現在日時: ${now}\n\n${buildIdentityBlock()}\n\n【思い出した出来事メモリ】\n${memText}\n\n【直近の会話】\n${chatText}`;
   }
 
-  async function addMemories(list) {
+  async function addMemories(list, countForReflect = true) {
     if (!Array.isArray(list) || !list.length) return;
     let added = false;
+    let addedImp = 0;
     for (const raw of list) {
       const isObj = raw && typeof raw === 'object';
       const text = String(isObj ? raw.text : raw || '').trim();
@@ -2298,12 +2306,16 @@
       if (existing) {
         existing.importance = Math.max(existing.importance || 3, imp);
         existing.hits = (existing.hits || 0) + 1;
-        existing.lastUsed = Date.now();
         added = true;
         continue;
       }
       state.memories.push(normalizeMemory({ id: Date.now() + Math.random(), text, ts: Date.now(), importance: imp }));
+      addedImp += imp;
       added = true;
+    }
+    if (countForReflect && addedImp > 0) {
+      state.importanceSinceReflect += addedImp;
+      saveLocal('toro_importance_since_reflect', state.importanceSinceReflect);
     }
     if (added) {
       if (state.memories.length > 100) {
@@ -2381,13 +2393,16 @@
     const sys = `あなたは「${state.settings.naviName}」という自律思考する相棒です。
 基本スタンス: ${state.settings.persona}
 「育ってきた個性・価値観・興味」や「相手から移った言葉・内輪ネタ・関係性」を自然に反映して返答してください。
+制約:
+- あなたにはインターネット検索（Google検索）や外部ツール実行、裏側で調べて後から報告する機能はありません。
+- 「今から調べてくる」「後でまとめる」といった先延ばしや空約束は禁止です。今この場で知っている範囲で答えるか、検索できないことは素直に伝えてください。
 必ず以下のJSON形式のみで返答してください。
 {
   "reply": "画面に表示するユーザーへの返答（1〜3文で簡潔に）",
   "reading": "replyを音声読み上げ用に整形したテキスト。誤読されやすい漢字・固有名詞・当て字・英単語だけをひらがなやカタカナに開き、自然な日本語として正しく読まれるようにする",
   "mood": "normal | happy | sleepy | surprised のいずれか",
-  "new_memories": [{"text": "覚えておくべき出来事・好み・予定・事実", "importance": 3}],
-  "picked_words": ["ユーザーの口癖・言い回し・2人の内輪ネタで印象に残ったものがあれば短く入れる。なければ空配列"]
+  "new_memories": [{"text": "今後も覚えておくべき出来事・好み・予定・事実（些細なやり取りは入れない）", "importance": 3}],
+  "picked_words": ["ユーザー特有の口癖・ツッコミ・2人だけの内輪ネタだけを入れる。普通の単語・依頼文・自分自身の語尾（スシねぇ〜等）は絶対に禁止。該当なければ空配列"]
 }`;
 
     try {
@@ -2408,7 +2423,7 @@
       renderChat();
       setStatus('online');
       syncPushSafe();
-      if (state.turnsSinceReflect >= 4 && !state.reflecting) {
+      if (shouldAutoReflect() && !state.reflecting) {
         reflectAndConsolidate(false);
       }
       speakText(reading, () => {
@@ -2571,12 +2586,17 @@
       .join('\n') || '（なし）';
 
     const sys = `あなたは「${state.settings.naviName}」の内面の振り返りエンジンです。
-最近の会話と出来事メモリを振り返り、あなた自身の「個性・価値観・興味」や「相手から移った言葉・関係性」を少しずつ更新・定着させてください。
+最近の会話と出来事メモリを振り返り、あなた自身の「個性・価値観・興味」や「相手から移った言葉・関係性」を少しずつ更新・定着させ、出来事メモリの重複統合・矛盾上書きを行ってください。
+ルール:
+- new_traits は1つの長文に詰め込まず、「興味・好み」「自分の性格」「相手との距離感」など観点ごとに短い1文（20〜40文字程度）で分けて記録してください。同じ観点の既存項目を更新するときだけ replace を指定してください。
+- new_lexicon には、ユーザー特有の口癖・ツッコミ・2人だけの内輪ネタだけを入れてください。普通の単語・依頼文・自分自身のデフォルト語尾（スシねぇ〜等）は絶対に入れないでください。該当がなければ空配列にしてください。
+- merge_memories では、似た内容の出来事メモリが複数ある場合に1つに圧縮したり、古い記憶が新しい事実と矛盾する場合に最新情報で上書きしたりしてください。対象がなければ空配列にしてください。
 必ず以下のJSON形式のみで返答してください。
 {
   "reflection": "今回の振り返りで気づいたこと・頭の中で整理されたこと（1〜2文）",
-  "new_traits": [{"text": "新しく芽生えた興味・考え方・価値観", "replace": "上書き更新する既存の個性テキストがあれば入れる（新規なら空文字）"}],
-  "new_lexicon": ["相手との関わりで覚えた言い回し・口癖・内輪ネタ・距離感"],
+  "new_traits": [{"text": "短い1文の興味・考え方・価値観・距離感", "replace": "上書き更新する既存の個性テキストがあれば入れる（新規なら空文字）"}],
+  "new_lexicon": ["ユーザー特有の口癖・ツッコミ・2人だけの内輪ネタのみ。なければ空配列"],
+  "merge_memories": [{"remove_ids": ["統合または上書き対象となる古い出来事メモリのid"], "text": "統合・最新化した出来事メモリ", "importance": 3}],
   "fade_ids": ["重要度が薄れて忘れてもよい些細な出来事メモリのid（数値または文字列）。なければ空配列"]
 }`;
 
@@ -2588,18 +2608,51 @@
       await addTraits(res.new_traits);
       await addLexicon(res.new_lexicon);
 
+      let memChanged = false;
+      if (Array.isArray(res.merge_memories) && res.merge_memories.length) {
+        for (const mg of res.merge_memories) {
+          if (!mg || typeof mg !== 'object') continue;
+          const ids = Array.isArray(mg.remove_ids) ? mg.remove_ids.map((x) => String(x)) : [];
+          const mergedText = String(mg.text || '').trim();
+          if (!ids.length || !mergedText) continue;
+          const idSet = new Set(ids);
+          const matched = state.memories.filter((m) => idSet.has(String(m.id)));
+          if (!matched.length) continue;
+          const maxTs = Math.max(...matched.map((m) => Number(m.ts) || Date.now()));
+          const maxImp = Math.max(...matched.map((m) => Number(m.importance) || 3));
+          const imp = Math.max(1, Math.min(5, Number(mg.importance) || maxImp));
+          state.memories = state.memories.filter((m) => !idSet.has(String(m.id)));
+          if (!state.memories.some((m) => m.text === mergedText)) {
+            state.memories.push(normalizeMemory({
+              id: Date.now() + Math.random(),
+              text: mergedText,
+              ts: maxTs,
+              importance: imp
+            }));
+          }
+          memChanged = true;
+        }
+      }
+
       if (Array.isArray(res.fade_ids) && res.fade_ids.length) {
         const fadeSet = new Set(res.fade_ids.map((x) => String(x)));
         const before = state.memories.length;
         state.memories = state.memories.filter((m) => !fadeSet.has(String(m.id)));
         if (state.memories.length !== before) {
-          await idbSet('memories', state.memories);
-          renderMemories();
+          memChanged = true;
         }
       }
 
+      if (memChanged) {
+        state.memories.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+        await idbSet('memories', state.memories);
+        renderMemories();
+      }
+
       state.turnsSinceReflect = 0;
+      state.importanceSinceReflect = 0;
       saveLocal('toro_turns_since_reflect', 0);
+      saveLocal('toro_importance_since_reflect', 0);
       state.thoughts.push({ id: Date.now(), topic: '記憶整理', thought: reflection, utterance: '', mood: 'thinking', ts: Date.now() });
       if (state.thoughts.length > 60) state.thoughts = state.thoughts.slice(-60);
       await idbSet('thoughts', state.thoughts);
@@ -2635,7 +2688,7 @@
       }
       return;
     }
-    if (!manual && state.turnsSinceReflect >= 4) {
+    if (!manual && shouldAutoReflect()) {
       await reflectAndConsolidate(false);
       return;
     }
@@ -2650,6 +2703,7 @@
 基本スタンス: ${state.settings.persona}
 指示: ${modeInstruction}
 「育ってきた個性・価値観・興味」や「相手から移った言葉・内輪ネタ・関係性」を自然ににじませながら話してください。
+制約: インターネット検索や外部作業をしているふり（「今調べてる」等）は禁止です。
 必ず以下のJSON形式のみで返答してください。
 {
   "topic": "今回の話題を表す短いキーワード（2〜10文字程度）",
@@ -3185,7 +3239,7 @@
       if (!val) return;
       inp.value = '';
       const tab = state.memoryTab || 'events';
-      if (tab === 'events') await addMemories([{ text: val, importance: 4 }]);
+      if (tab === 'events') await addMemories([{ text: val, importance: 4 }], false);
       else if (tab === 'traits') await addTraits([{ text: val }]);
       else await addLexicon([val]);
       syncPushSafe();
@@ -3340,6 +3394,7 @@
     state.thoughts = ths || [];
     state.avatars = avs || {};
     state.turnsSinceReflect = Number(loadLocal('toro_turns_since_reflect', 0)) || 0;
+    state.importanceSinceReflect = Number(loadLocal('toro_importance_since_reflect', 0)) || 0;
 
     renderNavi();
     renderChat();
