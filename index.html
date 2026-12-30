@@ -923,7 +923,7 @@
 
   .mem-tabs, .char-tabs {
     display: flex;
-    gap: 6px;
+    gap: 5px;
     margin-bottom: 10px;
   }
 
@@ -933,11 +933,12 @@
     background: var(--surface-sub);
     color: var(--text-sub);
     border-radius: 10px;
-    padding: 7px 6px;
-    font-size: 0.78rem;
+    padding: 7px 3px;
+    font-size: 0.74rem;
     font-weight: 700;
     cursor: pointer;
     text-align: center;
+    white-space: nowrap;
   }
 
   .mem-tab.active, .char-tab.active {
@@ -961,6 +962,104 @@
     color: var(--teal-btn);
     margin-right: 5px;
     vertical-align: middle;
+  }
+
+  .mem-badge.prio-3 {
+    background: rgba(229, 115, 115, 0.18);
+    color: #c62828;
+  }
+
+  [data-theme="dark"] .mem-badge.prio-3 {
+    color: #ff8a80;
+  }
+
+  .mem-badge.prio-1 {
+    background: rgba(120, 144, 156, 0.18);
+    color: var(--text-sub);
+  }
+
+  .mem-badge.rel-partner {
+    background: rgba(224, 159, 31, 0.18);
+    color: #b27700;
+  }
+
+  [data-theme="dark"] .mem-badge.rel-partner {
+    color: #f5c85b;
+  }
+
+  .feeling-card {
+    background: var(--surface-sub);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 9px 12px;
+    margin-bottom: 10px;
+  }
+
+  .feeling-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .feeling-summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 0.84rem;
+    font-weight: 700;
+  }
+
+  .feeling-energy {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(0, 137, 123, 0.14);
+    color: var(--teal-btn);
+  }
+
+  .feeling-note {
+    font-size: 0.78rem;
+    color: var(--text-sub);
+    margin-top: 4px;
+    line-height: 1.4;
+  }
+
+  .feeling-editor {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .feeling-editor[hidden] {
+    display: none;
+  }
+
+  .inline-select {
+    padding: 9px 8px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-sub);
+    color: var(--text);
+    font-size: 14px;
+    font-family: inherit;
+    flex-shrink: 0;
+  }
+
+  .shared-tag {
+    display: inline-block;
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--teal-btn);
+    background: rgba(0, 137, 123, 0.12);
+    padding: 4px 10px;
+    border-radius: 999px;
+    margin-bottom: 8px;
   }
 
   .card-list {
@@ -1127,16 +1226,61 @@
       <button class="char-tab toro active" type="button" data-char="toro">トロ</button>
       <button class="char-tab tama" type="button" data-char="tama">タマ</button>
     </div>
+    <div id="rulesSharedBar" hidden>
+      <span class="shared-tag">2人共通（上限12件）</span>
+    </div>
+    <div class="feeling-card" id="feelingCard">
+      <div class="feeling-head">
+        <div class="feeling-summary">
+          <span id="feelingLabelText">気分：わくわく</span>
+          <span class="feeling-energy" id="feelingEnergyText">元気 4/5</span>
+        </div>
+        <button class="btn btn-sub" id="btnToggleFeelingEdit" type="button" style="padding:4px 9px;font-size:0.72rem;">変更</button>
+      </div>
+      <div class="feeling-note" id="feelingNoteText"></div>
+      <div class="feeling-editor" id="feelingEditor" hidden>
+        <div class="preset-row" id="feelingPresets">
+          <button class="preset-chip" type="button" data-feeling="おだやか">おだやか</button>
+          <button class="preset-chip" type="button" data-feeling="わくわく">わくわく</button>
+          <button class="preset-chip" type="button" data-feeling="まったり">まったり</button>
+          <button class="preset-chip" type="button" data-feeling="ノリノリ">ノリノリ</button>
+          <button class="preset-chip" type="button" data-feeling="ちょっと眠い">ちょっと眠い</button>
+          <button class="preset-chip" type="button" data-feeling="そわそわ">そわそわ</button>
+        </div>
+        <div class="row">
+          <input id="editFeelingLabel" type="text" maxlength="16" placeholder="気分（例：わくわく）" style="flex:1;padding:7px 10px;border-radius:10px;border:1px solid var(--border);background:var(--surface-solid);color:var(--text);font-size:14px;">
+          <label style="font-size:0.74rem;color:var(--text-sub);display:flex;align-items:center;gap:4px;">元気<span id="valEditFeelingEnergy">3</span>
+            <input id="editFeelingEnergy" type="range" min="1" max="5" step="1" value="3" style="width:76px;">
+          </label>
+        </div>
+        <input id="editFeelingNote" type="text" maxlength="60" placeholder="ひと言メモ（任意）" style="width:100%;padding:7px 10px;border-radius:10px;border:1px solid var(--border);background:var(--surface-solid);color:var(--text);font-size:14px;">
+        <div class="row" style="justify-content:flex-end;">
+          <button class="btn btn-sub" id="btnResetFeeling" type="button" style="padding:5px 10px;font-size:0.75rem;">標準に戻す</button>
+          <button class="btn btn-primary" id="btnSaveFeeling" type="button" style="padding:5px 12px;font-size:0.75rem;">反映</button>
+        </div>
+      </div>
+    </div>
     <div class="mem-tabs" id="memTabs">
       <button class="mem-tab active" type="button" data-tab="events">出来事</button>
-      <button class="mem-tab" type="button" data-tab="traits">個性・価値観</button>
-      <button class="mem-tab" type="button" data-tab="lexicon">言葉・関係性</button>
+      <button class="mem-tab" type="button" data-tab="traits">個性</button>
+      <button class="mem-tab" type="button" data-tab="lexicon">言葉</button>
+      <button class="mem-tab" type="button" data-tab="relations">関係性</button>
+      <button class="mem-tab" type="button" data-tab="rules">約束事</button>
     </div>
     <div class="row">
-      <input id="newMemoryInput" type="text" placeholder="覚えておいてほしいことを追加" style="flex:1;padding:9px 11px;border-radius:10px;border:1px solid var(--border);background:var(--surface-sub);color:var(--text);font-size:16px;">
+      <select class="inline-select" id="newRulePriority" hidden aria-label="優先度">
+        <option value="3">必須</option>
+        <option value="2" selected>標準</option>
+        <option value="1">ゆるめ</option>
+      </select>
+      <select class="inline-select" id="newRelationTarget" hidden aria-label="対象">
+        <option value="user">ユーザー</option>
+        <option value="partner">相棒</option>
+      </select>
+      <input id="newMemoryInput" type="text" placeholder="覚えておいてほしいことを追加" style="flex:1;min-width:0;padding:9px 11px;border-radius:10px;border:1px solid var(--border);background:var(--surface-sub);color:var(--text);font-size:16px;">
       <button class="btn btn-primary" id="btnAddMemory" type="button">追加</button>
     </div>
-    <div class="row" style="justify-content:flex-end;">
+    <div class="row" id="reflectRow" style="justify-content:flex-end;">
       <button class="btn btn-sub" id="btnReflectNow" type="button" style="padding:7px 12px;font-size:0.78rem;">今すぐ記憶を整理する</button>
     </div>
     <div class="card-list" id="memoryList"></div>
@@ -1430,12 +1574,23 @@
 
   const REFLECT_IMPORTANCE_THRESHOLD = 12;
   const REFLECT_MAX_TURNS = 8;
+  const RULES_LIMIT = 12;
+  const RELATIONS_LIMIT = 10;
+  const RULE_PRIORITY_LABELS = { 3: '必須', 2: '標準', 1: 'ゆるめ' };
 
-  function makeAgentState() {
+  function defaultFeeling(agentId) {
+    return agentId === 'tama'
+      ? { label: 'おだやか', energy: 3, note: 'のんびり構えている', ts: 0 }
+      : { label: 'わくわく', energy: 4, note: '今日も何か面白い話をしたい気分', ts: 0 };
+  }
+
+  function makeAgentState(agentId = 'toro') {
     return {
       memories: [],
       traits: [],
       lexicon: [],
+      relations: [],
+      feeling: defaultFeeling(agentId),
       thoughts: [],
       avatars: {},
       mood: 'normal',
@@ -1476,9 +1631,10 @@
   let state = {
     settings: { ...DEFAULT_SETTINGS },
     messages: [],
+    rules: [],
     agents: {
-      toro: makeAgentState(),
-      tama: makeAgentState()
+      toro: makeAgentState('toro'),
+      tama: makeAgentState('tama')
     },
     syncMeta: makeSyncMeta(),
     activeSpeaker: 'toro',
@@ -1930,12 +2086,44 @@
     });
   }
 
+  function renderFeelingCard(charId) {
+    const f = getEffectiveFeeling(charId);
+    const lbl = $('feelingLabelText');
+    const en = $('feelingEnergyText');
+    const nt = $('feelingNoteText');
+    if (lbl) lbl.textContent = `${agentName(charId)}の気分：${f.label}`;
+    if (en) en.textContent = `元気 ${f.energy}/5`;
+    if (nt) nt.textContent = f.note || '';
+    const ed = $('feelingEditor');
+    if (ed && !ed.hidden) {
+      $('editFeelingLabel').value = f.label;
+      $('editFeelingEnergy').value = String(f.energy);
+      $('valEditFeelingEnergy').textContent = String(f.energy);
+      $('editFeelingNote').value = f.note || '';
+      document.querySelectorAll('#feelingPresets .preset-chip').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.feeling === f.label);
+      });
+    }
+  }
+
   function renderMemories() {
     const list = $('memoryList');
     list.innerHTML = '';
     const charId = state.memoryChar || 'toro';
     const tab = state.memoryTab || 'events';
     const ag = state.agents[charId];
+    const isRulesTab = tab === 'rules';
+
+    $('memCharTabs').style.display = isRulesTab ? 'none' : 'flex';
+    $('rulesSharedBar').hidden = !isRulesTab;
+    $('feelingCard').style.display = isRulesTab ? 'none' : 'block';
+    $('reflectRow').style.display = isRulesTab ? 'none' : 'flex';
+    $('newRulePriority').hidden = !isRulesTab;
+    $('newRelationTarget').hidden = tab !== 'relations';
+
+    if (!isRulesTab) {
+      renderFeelingCard(charId);
+    }
 
     document.querySelectorAll('#memCharTabs .char-tab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.char === charId);
@@ -1945,28 +2133,46 @@
       btn.classList.toggle('active', btn.dataset.tab === tab);
     });
 
-    const inp = $('newMemoryInput');
-    if (inp) {
-      inp.placeholder = tab === 'events'
-        ? `${agentName(charId)}に覚えておいてほしい出来事を追加`
-        : tab === 'traits'
-          ? `${agentName(charId)}の個性・興味・価値観を追加`
-          : `${agentName(charId)}の言葉・関係性メモを追加`;
+    const relSel = $('newRelationTarget');
+    if (relSel && relSel.options.length >= 2) {
+      relSel.options[1].textContent = `相棒（${agentName(partnerId(charId))}）`;
     }
 
-    const arr = tab === 'events' ? ag.memories : (tab === 'traits' ? ag.traits : ag.lexicon);
-    const emptyMsg = tab === 'events'
-      ? '出来事メモリはまだありません'
-      : tab === 'traits'
-        ? '個性・価値観はまだ育っていません（会話や振り返りで増えます）'
-        : '言葉・関係性メモリはまだありません（対話の中で増えます）';
+    const inp = $('newMemoryInput');
+    if (inp) {
+      const phMap = {
+        events: `${agentName(charId)}に覚えておいてほしい出来事を追加`,
+        traits: `${agentName(charId)}の個性・興味・価値観を追加`,
+        lexicon: `${agentName(charId)}の言葉・内輪ネタを追加`,
+        relations: `${agentName(charId)}から見た印象・距離感を追加`,
+        rules: '2人共通の約束事を追加（例：宇宙系の話はしない）'
+      };
+      inp.placeholder = phMap[tab] || phMap.events;
+    }
+
+    let arr = [];
+    if (tab === 'events') arr = [...ag.memories].reverse();
+    else if (tab === 'traits') arr = [...ag.traits].reverse();
+    else if (tab === 'lexicon') arr = [...ag.lexicon].reverse();
+    else if (tab === 'relations') arr = [...ag.relations].reverse();
+    else if (tab === 'rules') {
+      arr = [...state.rules].sort((a, b) => (b.priority - a.priority) || ((b.ts || 0) - (a.ts || 0)));
+    }
+
+    const emptyMap = {
+      events: '出来事メモリはまだありません',
+      traits: '個性・価値観はまだ育っていません（会話や振り返りで増えます）',
+      lexicon: '言葉・内輪ネタはまだありません（対話の中で増えます）',
+      relations: '関係性メモはまだありません（会話の振り返りや手動追加で増えます）',
+      rules: '2人共通の約束事はまだありません（会話での指示やここから追加できます）'
+    };
 
     if (!arr.length) {
-      list.innerHTML = `<div style="color:var(--text-sub);font-size:0.86rem;text-align:center;padding:16px;">${emptyMsg}</div>`;
+      list.innerHTML = `<div style="color:var(--text-sub);font-size:0.86rem;text-align:center;padding:16px;">${emptyMap[tab]}</div>`;
       return;
     }
 
-    for (const mem of [...arr].reverse()) {
+    for (const mem of arr) {
       const item = document.createElement('div');
       item.className = 'card-item';
       const left = document.createElement('div');
@@ -1975,12 +2181,28 @@
         badge.className = 'mem-badge';
         badge.textContent = `重要度${mem.importance || 3}`;
         left.appendChild(badge);
+      } else if (tab === 'rules') {
+        const prio = Math.max(1, Math.min(3, Number(mem.priority) || 2));
+        const badge = document.createElement('span');
+        badge.className = `mem-badge prio-${prio}`;
+        badge.textContent = RULE_PRIORITY_LABELS[prio] || '標準';
+        left.appendChild(badge);
+      } else if (tab === 'relations') {
+        const isPartner = mem.target === 'partner';
+        const badge = document.createElement('span');
+        badge.className = `mem-badge${isPartner ? ' rel-partner' : ''}`;
+        badge.textContent = isPartner ? `相棒（${agentName(partnerId(charId))}）` : 'ユーザー';
+        left.appendChild(badge);
       }
       left.appendChild(document.createTextNode(mem.text));
       const sm = document.createElement('small');
-      sm.textContent = tab === 'events'
-        ? `${formatTime(mem.ts)} / 想起 ${mem.hits || 0}回`
-        : formatTime(mem.ts);
+      if (tab === 'events') {
+        sm.textContent = `${formatTime(mem.ts)} / 想起 ${mem.hits || 0}回`;
+      } else if (tab === 'relations') {
+        sm.textContent = `${formatTime(mem.ts)} / 親しみ度 ${mem.warmth || 3}/5`;
+      } else {
+        sm.textContent = formatTime(mem.ts);
+      }
       left.appendChild(sm);
 
       const del = document.createElement('button');
@@ -1998,11 +2220,20 @@
           ag.traits = ag.traits.filter((x) => x.id !== mem.id);
           await recordDeleted(k, [mem.id]);
           await idbSet(k, ag.traits);
-        } else {
+        } else if (tab === 'lexicon') {
           const k = idbKey(charId, 'lexicon');
           ag.lexicon = ag.lexicon.filter((x) => x.id !== mem.id);
           await recordDeleted(k, [mem.id]);
           await idbSet(k, ag.lexicon);
+        } else if (tab === 'relations') {
+          const k = idbKey(charId, 'relations');
+          ag.relations = ag.relations.filter((x) => x.id !== mem.id);
+          await recordDeleted(k, [mem.id]);
+          await idbSet(k, ag.relations);
+        } else if (tab === 'rules') {
+          state.rules = state.rules.filter((x) => x.id !== mem.id);
+          await recordDeleted('rules', [mem.id]);
+          await idbSet('rules', state.rules);
         }
         renderMemories();
         syncPushSafe();
@@ -2870,15 +3101,76 @@
     return ranked;
   }
 
+  function normalizeRule(r) {
+    return {
+      id: r.id || (Date.now() + Math.random()),
+      text: String(r.text || '').trim().slice(0, 80),
+      priority: Math.max(1, Math.min(3, Number(r.priority) || 2)),
+      ts: Number(r.ts) || Date.now()
+    };
+  }
+
+  function normalizeRelation(r) {
+    const target = r && r.target === 'partner' ? 'partner' : 'user';
+    return {
+      id: r.id || (Date.now() + Math.random()),
+      target,
+      text: String(r.text || '').trim().slice(0, 80),
+      warmth: Math.max(1, Math.min(5, Number(r.warmth) || 3)),
+      ts: Number(r.ts) || Date.now()
+    };
+  }
+
+  function normalizeFeeling(f, agentId = 'toro') {
+    const def = defaultFeeling(agentId);
+    if (!f || typeof f !== 'object') return { ...def };
+    const label = String(f.label || '').trim().slice(0, 16) || def.label;
+    const energyNum = Number(f.energy);
+    const energy = Number.isFinite(energyNum) ? Math.max(1, Math.min(5, Math.round(energyNum))) : def.energy;
+    const note = String(f.note || '').trim().slice(0, 60);
+    const ts = Number(f.ts) || 0;
+    return { label, energy, note, ts };
+  }
+
+  function getEffectiveFeeling(agentId) {
+    const ag = state.agents[agentId];
+    const base = normalizeFeeling(ag.feeling, agentId);
+    if (!base.ts) return base;
+    const ageHours = Math.max(0, (Date.now() - base.ts) / 3600000);
+    if (ageHours >= 12) return { ...defaultFeeling(agentId), ts: base.ts };
+    if (ageHours >= 3 && base.energy !== 3) {
+      const calmed = base.energy > 3 ? base.energy - 1 : base.energy + 1;
+      return { ...base, energy: calmed };
+    }
+    return base;
+  }
+
+  function buildRulesBlock() {
+    if (!state.rules.length) return '（特になし）';
+    const sorted = [...state.rules]
+      .sort((a, b) => (b.priority - a.priority) || ((b.ts || 0) - (a.ts || 0)))
+      .slice(0, 10);
+    return sorted.map((r) => `- [${RULE_PRIORITY_LABELS[r.priority] || '標準'}] ${r.text}`).join('\n');
+  }
+
   function buildIdentityBlock(agentId) {
     const ag = state.agents[agentId];
+    const otherName = agentName(partnerId(agentId));
+    const feeling = getEffectiveFeeling(agentId);
+    const feelingLine = `${feeling.label}（元気度${feeling.energy}/5）${feeling.note ? `：${feeling.note}` : ''}`;
     const traitsText = ag.traits.length
       ? ag.traits.slice(-15).map((t) => `- ${t.text}`).join('\n')
       : '（まだ形成途中）';
     const lexText = ag.lexicon.length
       ? ag.lexicon.slice(-15).map((l) => `- ${l.text}`).join('\n')
       : '（まだ特になし）';
-    return `【育ってきた個性・価値観・興味】\n${traitsText}\n\n【相手から移った言葉・内輪ネタ・関係性】\n${lexText}`;
+    const relText = ag.relations.length
+      ? ag.relations.slice(-RELATIONS_LIMIT).map((r) => {
+          const who = r.target === 'partner' ? `相棒(${otherName})` : 'ユーザー';
+          return `- [${who}/親しみ${r.warmth || 3}] ${r.text}`;
+        }).join('\n')
+      : '（まだ形成途中）';
+    return `【2人共通の約束事（[必須]は厳守、[標準][ゆるめ]は自然に尊重）】\n${buildRulesBlock()}\n\n【現在の気分】\n${feelingLine}\n\n【育ってきた個性・価値観・興味】\n${traitsText}\n\n【ユーザー・相棒との関係性と印象】\n${relText}\n\n【相手から移った言葉・内輪ネタ】\n${lexText}`;
   }
 
   function formatChatLines(sliceCount = 14) {
@@ -2986,6 +3278,132 @@
     }
   }
 
+  async function addRules(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    let changed = false;
+    for (const raw of list) {
+      const isObj = raw && typeof raw === 'object';
+      const text = String(isObj ? raw.text : raw || '').trim().slice(0, 80);
+      if (!text || text.length < 3) continue;
+      const prio = isObj ? Math.max(1, Math.min(3, Number(raw.priority) || 2)) : 2;
+      const existing = state.rules.find((r) => r.text === text || r.text.includes(text) || text.includes(r.text));
+      if (existing) {
+        existing.text = text;
+        existing.priority = Math.max(existing.priority || 2, prio);
+        existing.ts = Date.now();
+        changed = true;
+        continue;
+      }
+      state.rules.push(normalizeRule({ id: Date.now() + Math.random(), text, priority: prio, ts: Date.now() }));
+      changed = true;
+    }
+    if (changed) {
+      if (state.rules.length > RULES_LIMIT) {
+        const sorted = [...state.rules].sort((a, b) => (b.priority - a.priority) || ((b.ts || 0) - (a.ts || 0)));
+        const kept = sorted.slice(0, RULES_LIMIT);
+        const dropped = sorted.slice(RULES_LIMIT);
+        state.rules = kept.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+        if (dropped.length) await recordDeleted('rules', dropped.map((r) => r.id));
+      }
+      await idbSet('rules', state.rules);
+      renderMemories();
+    }
+  }
+
+  async function removeRulesByText(list) {
+    if (!Array.isArray(list) || !list.length || !state.rules.length) return;
+    const targets = list.map((x) => String(x || '').trim()).filter(Boolean);
+    if (!targets.length) return;
+    const removedIds = [];
+    state.rules = state.rules.filter((r) => {
+      const hit = targets.some((t) => r.text === t || r.text.includes(t) || t.includes(r.text));
+      if (hit) removedIds.push(r.id);
+      return !hit;
+    });
+    if (removedIds.length) {
+      await recordDeleted('rules', removedIds);
+      await idbSet('rules', state.rules);
+      renderMemories();
+    }
+  }
+
+  async function addRelations(agentId, list) {
+    if (!Array.isArray(list) || !list.length) return;
+    const ag = state.agents[agentId];
+    let changed = false;
+    for (const raw of list) {
+      if (!raw) continue;
+      const isObj = typeof raw === 'object';
+      const text = String(isObj ? raw.text : raw || '').trim().slice(0, 80);
+      if (!text) continue;
+      const target = isObj && raw.target === 'partner' ? 'partner' : 'user';
+      const warmth = isObj ? Math.max(1, Math.min(5, Number(raw.warmth) || 3)) : 3;
+      const replace = isObj ? String(raw.replace || '').trim() : '';
+      if (replace) {
+        const idx = ag.relations.findIndex((r) => r.target === target && (r.text === replace || r.text.includes(replace)));
+        if (idx >= 0) {
+          ag.relations[idx] = { ...ag.relations[idx], text, warmth, ts: Date.now() };
+          changed = true;
+          continue;
+        }
+      }
+      const same = ag.relations.find((r) => r.target === target && r.text === text);
+      if (same) {
+        same.warmth = warmth;
+        same.ts = Date.now();
+        changed = true;
+        continue;
+      }
+      ag.relations.push(normalizeRelation({ id: Date.now() + Math.random(), target, text, warmth, ts: Date.now() }));
+      changed = true;
+    }
+    if (changed) {
+      const relKey = idbKey(agentId, 'relations');
+      if (ag.relations.length > RELATIONS_LIMIT) {
+        const dropped = ag.relations.slice(0, ag.relations.length - RELATIONS_LIMIT);
+        ag.relations = ag.relations.slice(-RELATIONS_LIMIT);
+        if (dropped.length) await recordDeleted(relKey, dropped.map((r) => r.id));
+      }
+      await idbSet(relKey, ag.relations);
+      renderMemories();
+    }
+  }
+
+  async function removeRelationsByText(agentId, list) {
+    if (!Array.isArray(list) || !list.length) return;
+    const ag = state.agents[agentId];
+    const rmList = list.map((x) => String(x || '').trim()).filter(Boolean);
+    if (!rmList.length) return;
+    const removedIds = [];
+    ag.relations = ag.relations.filter((r) => {
+      const hit = rmList.some((rm) => r.text === rm || r.text.includes(rm));
+      if (hit) removedIds.push(r.id);
+      return !hit;
+    });
+    if (removedIds.length) {
+      const relKey = idbKey(agentId, 'relations');
+      await recordDeleted(relKey, removedIds);
+      await idbSet(relKey, ag.relations);
+      renderMemories();
+    }
+  }
+
+  async function updateFeeling(agentId, rawFeeling) {
+    if (!rawFeeling || typeof rawFeeling !== 'object') return;
+    const label = String(rawFeeling.label || '').trim().slice(0, 16);
+    if (!label) return;
+    const ag = state.agents[agentId];
+    const prev = normalizeFeeling(ag.feeling, agentId);
+    const energyNum = Number(rawFeeling.energy);
+    const energy = Number.isFinite(energyNum) ? Math.max(1, Math.min(5, Math.round(energyNum))) : prev.energy;
+    const note = String(rawFeeling.note || '').trim().slice(0, 60);
+    ag.feeling = { label, energy, note, ts: Date.now() };
+    await idbSet(idbKey(agentId, 'feeling'), ag.feeling);
+    if ($('dlgMemories').open && state.memoryChar === agentId && state.memoryTab !== 'rules') {
+      renderFeelingCard(agentId);
+    }
+  }
+
   async function reflectAndConsolidate(agentId, manual = false) {
     const ag = state.agents[agentId];
     if (ag.reflecting) return;
@@ -3025,19 +3443,23 @@
       .join('\n') || '（なし）';
     const chatLines = formatChatLines(16);
 
+    const otherName = agentName(partnerId(agentId));
     const sys = `あなたは「${agentName(agentId)}」の内面の振り返りエンジンです。
-最近の会話と出来事メモリを振り返り、あなた自身の「個性・価値観・興味」や「相手から移った言葉・関係性」を少しずつ更新・定着させ、出来事メモリの重複統合・矛盾上書きを行ってください。
+最近の会話と出来事メモリを振り返り、あなた自身の「個性・価値観・興味」「ユーザー・相棒（${otherName}）との関係性」「相手から移った言葉・内輪ネタ」を少しずつ更新・定着させ、出来事メモリの重複統合・矛盾上書きを行ってください。
 ルール:
-- new_traits は1つの長文に詰め込まず、「興味・好み」「自分の性格」「ユーザーや相棒との距離感」など観点ごとに短い1文（20〜40文字程度）で分けて記録してください。同じ観点の既存項目を更新するときだけ replace を指定してください。
+- new_traits は1つの長文に詰め込まず、「興味・好み」「自分の性格」「考え方の癖」など観点ごとに短い1文（20〜40文字程度）で分けて記録してください。同じ観点の既存項目を更新するときだけ replace を指定してください。
 - 重要: new_traits には特定の食材・一時的な時事ネタ・1回限りの妄想・日付勘違いボケなどは絶対に書かず、発想の癖や考え方の傾向など普遍的な性格として抽象化して記録してください（例:「エビや餅が好き」ではなく「食べ物から壮大な妄想を広げがち」）。
 - 既存の個性の中に特定ネタへの偏り・重複・一時的なボケが残っている場合は remove_traits で整理してください。
+- new_relations は、ユーザー（target:"user"）または相棒の${otherName}（target:"partner"）に対する印象・距離感・掛け合いの役割分担を短い1文（20〜40文字程度）で記録してください。似た既存項目を更新するときは replace を指定し、重複や古い印象は remove_relations で整理してください。
 - new_lexicon には、ユーザー特有の口癖・ツッコミ・内輪ネタだけを入れてください。普通の単語・依頼文・自分自身および相棒のデフォルト語尾（スシねぇ〜・ごわす・でごわす等）は絶対に入れないでください。該当がなければ空配列にしてください。
 - merge_memories では、似た内容の出来事メモリが複数ある場合に1つに圧縮したり、古い記憶が新しい事実と矛盾する場合に最新情報で上書きしたりしてください。対象がなければ空配列にしてください。
 必ず以下のJSON形式のみで返答してください。
 {
   "reflection": "今回の振り返りで気づいたこと・頭の中で整理されたこと（1〜2文）",
-  "new_traits": [{"text": "普遍的な性格・発想の癖・距離感を表す短い1文", "replace": "上書き更新する既存の個性テキストがあれば入れる（新規なら空文字）"}],
+  "new_traits": [{"text": "普遍的な性格・発想の癖を表す短い1文", "replace": "上書き更新する既存の個性テキストがあれば入れる（新規なら空文字）"}],
   "remove_traits": ["特定ネタに偏りすぎている・重複している既存の個性テキスト。なければ空配列"],
+  "new_relations": [{"target": "user または partner", "text": "相手への印象や距離感を表す短い1文", "warmth": 3, "replace": "上書き更新する既存の関係性テキストがあれば入れる（新規なら空文字）"}],
+  "remove_relations": ["重複している・古くなった既存の関係性テキスト。なければ空配列"],
   "new_lexicon": ["ユーザー特有の口癖・ツッコミ・内輪ネタのみ。なければ空配列"],
   "merge_memories": [{"remove_ids": ["統合または上書き対象となる古い出来事メモリのid"], "text": "統合・最新化した出来事メモリ", "importance": 3}],
   "fade_ids": ["重要度が薄れて忘れてもよい些細な出来事メモリのid（数値または文字列）。なければ空配列"]
@@ -3067,6 +3489,8 @@
         }
       }
       await addTraits(agentId, res.new_traits);
+      await removeRelationsByText(agentId, res.remove_relations);
+      await addRelations(agentId, res.new_relations);
       await addLexicon(agentId, res.new_lexicon);
 
       let memChanged = false;
@@ -3170,6 +3594,8 @@
 「育ってきた個性・価値観・興味」はあくまで性格の背景であり、毎回の話題に無理やり絡める必要はありません。
 ${duoContext}
 制約:
+- コンテキストにある【2人共通の約束事】の[必須]は厳守し、[標準][ゆるめ]も会話の楽しさを壊さない範囲で自然に尊重してください。
+- 【現在の気分】や【ユーザー・相棒との関係性と印象】を、わざとらしく説明せず会話のトーンや距離感に自然ににじませてください。
 - ユーザーから新しい話題や「前の話題から離れよう」といった切り替えが出たら、直前のネタや特定の食べ物・妄想を引きずらず、新しい話題に素直に乗ってください。
 - 現在日時はコンテキストに記載された通りなので、日付を勘違いして驚くボケを繰り返さないでください。
 - あなたにはインターネット検索（Google検索）や外部ツール実行、裏側で調べて後から報告する機能はありません。
@@ -3180,6 +3606,9 @@ ${duoContext}
   "reply": "画面に表示する返答",
   "reading": "replyを音声読み上げ用に整形したテキスト。誤読されやすい漢字・固有名詞・当て字・英単語だけをひらがなやカタカナに開く",
   "mood": "normal | happy | sleepy | surprised のいずれか",
+  "feeling": {"label": "今の気分を表す短い語（例: おだやか・わくわく・まったり・ノリノリ・ちょっと眠い）", "energy": 3, "note": "今の気分の短い理由（20文字以内）"},
+  "new_rules": [{"text": "ユーザーから今後も守ってほしいと明示された禁止事項・NG話題・会話ルールのみ（例: 宇宙系の話はしない）。単なる感想や1回限りの話題変更は絶対に入れない。該当なければ空配列", "priority": 3}],
+  "remove_rules": ["ユーザーが解除・撤回を明示した既存の約束事テキストがあれば入れる。なければ空配列"],
   "new_memories": [{"text": "今後も覚えておくべきユーザーの関心事・好み・予定・具体的な事実（妄想ネタや些細なやり取りは入れない）", "importance": 3}],
   "picked_words": ["ユーザー特有の口癖・ツッコミ・内輪ネタだけを入れる。普通の単語・依頼文・自分自身や相棒のデフォルト語尾（スシねぇ〜・ごわす等）は禁止。該当なければ空配列"]
 }`;
@@ -3202,6 +3631,9 @@ ${duoContext}
       mood,
       thought,
       isFollowUp,
+      feeling: res.feeling,
+      new_rules: res.new_rules,
+      remove_rules: res.remove_rules,
       new_memories: res.new_memories,
       picked_words: res.picked_words
     };
@@ -3235,6 +3667,9 @@ ${duoContext}
     });
     if (state.messages.length > 200) state.messages = state.messages.slice(-200);
     await idbSet('messages', state.messages);
+    await removeRulesByText(res.remove_rules);
+    await addRules(res.new_rules);
+    await updateFeeling(agentId, res.feeling);
     await addMemories(agentId, res.new_memories);
     await addLexicon(agentId, res.picked_words);
 
@@ -3591,6 +4026,8 @@ ${roleHint}
 指示: ${modeInstruction}
 「育ってきた個性・価値観・興味」はあくまで性格の背景として自然ににじませる程度にとどめ、同じ食べ物や同じ妄想ネタに何度も戻らないようにしてください。
 制約:
+- コンテキストにある【2人共通の約束事】の[必須]に反する話題や展開は絶対に選ばず、[標準][ゆるめ]も自然に尊重してください。
+- 【現在の気分】と【ユーザー・相棒との関係性と印象】を会話のノリや距離感に自然に反映してください。
 - 現在日時はコンテキストに記載された通りなので、日付を勘違いして驚くボケを繰り返さないでください。
 - インターネット検索や外部作業をしているふり（「今調べてる」等）は禁止です。
 必ず以下のJSON形式のみで返答してください。
@@ -3600,6 +4037,7 @@ ${roleHint}
   "utterance": "画面に表示する短い一言（1〜2文）",
   "reading": "utteranceを音声読み上げ用に整形したテキスト。誤読されやすい漢字・固有名詞・当て字・英単語だけをひらがなやカタカナに開く",
   "mood": "normal | happy | sleepy | surprised のいずれか",
+  "feeling": {"label": "発言後の今の気分（10文字以内）", "energy": 3, "note": "今の気分の短い理由（20文字以内）"},
   "new_memories": []
 }`;
 
@@ -3652,6 +4090,7 @@ ${roleHint}
       });
       if (state.messages.length > 200) state.messages = state.messages.slice(-200);
       await idbSet('messages', state.messages);
+      await updateFeeling(speakerId, res.feeling);
       await addMemories(speakerId, res.new_memories);
 
       setMood(speakerId, mood);
@@ -3852,20 +4291,26 @@ ${roleHint}
       const auth = await fbEnsureAuth();
       const [
         rMeta,
+        rRules,
         rMsg,
-        rMem, rTr, rLex, rTh, rAv,
-        tMem, tTr, tLex, tTh, tAv
+        rMem, rTr, rLex, rRel, rFeel, rTh, rAv,
+        tMem, tTr, tLex, tRel, tFeel, tTh, tAv
       ] = await Promise.all([
         fbGetDoc(auth, 'data/sync_meta'),
+        fbGetDoc(auth, 'data/rules'),
         fbGetDoc(auth, 'data/messages'),
         fbGetDoc(auth, 'data/memories'),
         fbGetDoc(auth, 'data/traits'),
         fbGetDoc(auth, 'data/lexicon'),
+        fbGetDoc(auth, 'data/relations'),
+        fbGetDoc(auth, 'data/feeling'),
         fbGetDoc(auth, 'data/thoughts'),
         fbGetDoc(auth, 'data/avatars'),
         fbGetDoc(auth, 'data/tama_memories'),
         fbGetDoc(auth, 'data/tama_traits'),
         fbGetDoc(auth, 'data/tama_lexicon'),
+        fbGetDoc(auth, 'data/tama_relations'),
+        fbGetDoc(auth, 'data/tama_feeling'),
         fbGetDoc(auth, 'data/tama_thoughts'),
         fbGetDoc(auth, 'data/tama_avatars')
       ]);
@@ -3883,13 +4328,21 @@ ${roleHint}
       // If remote performed a full reset more recently, discard stale local items before merge
       if (remoteResetNewer) {
         state.messages = state.messages.filter((x) => (Number(x.ts) || 0) > effMeta.resetAt);
+        state.rules = state.rules.filter((x) => (Number(x.ts) || 0) > effMeta.resetAt);
         for (const id of ['toro', 'tama']) {
           const ag = state.agents[id];
           ag.memories = ag.memories.filter((x) => (Number(x.ts) || 0) > effMeta.resetAt);
           ag.traits = ag.traits.filter((x) => (Number(x.ts) || 0) > effMeta.resetAt);
           ag.lexicon = ag.lexicon.filter((x) => (Number(x.ts) || 0) > effMeta.resetAt);
+          ag.relations = ag.relations.filter((x) => (Number(x.ts) || 0) > effMeta.resetAt);
           ag.thoughts = ag.thoughts.filter((x) => (Number(x.ts) || 0) > effMeta.resetAt);
+          if ((Number(ag.feeling?.ts) || 0) <= effMeta.resetAt) ag.feeling = defaultFeeling(id);
         }
+      }
+
+      if (rRules !== null || effMeta.resetAt > 0 || (effMeta.deleted.rules && effMeta.deleted.rules.length)) {
+        state.rules = mergeById(state.rules, rRules || [], RULES_LIMIT, effMeta.resetAt, effMeta.deleted.rules).map(normalizeRule);
+        await idbSet('rules', state.rules, localResetNewer);
       }
 
       const msgMinTs = Math.max(effMeta.resetAt, effMeta.chatClearedAt);
@@ -3899,14 +4352,16 @@ ${roleHint}
       }
 
       const pairs = [
-        ['toro', rMem, rTr, rLex, rTh, rAv],
-        ['tama', tMem, tTr, tLex, tTh, tAv]
+        ['toro', rMem, rTr, rLex, rRel, rFeel, rTh, rAv],
+        ['tama', tMem, tTr, tLex, tRel, tFeel, tTh, tAv]
       ];
-      for (const [id, m, tr, lx, th, av] of pairs) {
+      for (const [id, m, tr, lx, rel, feel, th, av] of pairs) {
         const ag = state.agents[id];
         const kMem = idbKey(id, 'memories');
         const kTr = idbKey(id, 'traits');
         const kLex = idbKey(id, 'lexicon');
+        const kRel = idbKey(id, 'relations');
+        const kFeel = idbKey(id, 'feeling');
         const kTh = idbKey(id, 'thoughts');
         const kAv = idbKey(id, 'avatars');
         const thMinTs = Math.max(effMeta.resetAt, (effMeta.thoughtsClearedAt && effMeta.thoughtsClearedAt[id]) || 0);
@@ -3922,6 +4377,22 @@ ${roleHint}
         if (lx !== null || effMeta.resetAt > 0 || (effMeta.deleted[kLex] && effMeta.deleted[kLex].length)) {
           ag.lexicon = mergeById(ag.lexicon, lx || [], 20, effMeta.resetAt, effMeta.deleted[kLex]);
           await idbSet(kLex, ag.lexicon, localResetNewer);
+        }
+        if (rel !== null || effMeta.resetAt > 0 || (effMeta.deleted[kRel] && effMeta.deleted[kRel].length)) {
+          ag.relations = mergeById(ag.relations, rel || [], RELATIONS_LIMIT, effMeta.resetAt, effMeta.deleted[kRel]).map(normalizeRelation);
+          await idbSet(kRel, ag.relations, localResetNewer);
+        }
+        if (feel !== null || effMeta.resetAt > 0) {
+          const lf = normalizeFeeling(ag.feeling, id);
+          const rf = feel ? normalizeFeeling(feel, id) : defaultFeeling(id);
+          const lValid = lf.ts > effMeta.resetAt;
+          const rValid = rf.ts > effMeta.resetAt;
+          if (rValid && (!lValid || rf.ts > lf.ts)) {
+            ag.feeling = rf;
+          } else if (!lValid) {
+            ag.feeling = defaultFeeling(id);
+          }
+          await idbSet(kFeel, ag.feeling, localResetNewer);
         }
         if (th !== null || thMinTs > 0 || (effMeta.deleted[kTh] && effMeta.deleted[kTh].length)) {
           ag.thoughts = mergeById(ag.thoughts, th || [], 60, thMinTs, effMeta.deleted[kTh]);
@@ -3950,22 +4421,28 @@ ${roleHint}
 
   const ALL_SYNC_KEYS = [
     'sync_meta',
+    'rules',
     'messages',
-    'memories', 'traits', 'lexicon', 'thoughts', 'avatars',
-    'tama_memories', 'tama_traits', 'tama_lexicon', 'tama_thoughts', 'tama_avatars'
+    'memories', 'traits', 'lexicon', 'relations', 'feeling', 'thoughts', 'avatars',
+    'tama_memories', 'tama_traits', 'tama_lexicon', 'tama_relations', 'tama_feeling', 'tama_thoughts', 'tama_avatars'
   ];
 
   async function buildSyncPayload(key) {
     switch (key) {
       case 'sync_meta': return normalizeSyncMeta(state.syncMeta);
+      case 'rules': return state.rules.slice(-RULES_LIMIT);
       case 'messages': return state.messages.slice(-200);
       case 'memories': return state.agents.toro.memories.slice(-100);
       case 'traits': return state.agents.toro.traits.slice(-20);
       case 'lexicon': return state.agents.toro.lexicon.slice(-20);
+      case 'relations': return state.agents.toro.relations.slice(-RELATIONS_LIMIT);
+      case 'feeling': return normalizeFeeling(state.agents.toro.feeling, 'toro');
       case 'thoughts': return state.agents.toro.thoughts.slice(-60);
       case 'tama_memories': return state.agents.tama.memories.slice(-100);
       case 'tama_traits': return state.agents.tama.traits.slice(-20);
       case 'tama_lexicon': return state.agents.tama.lexicon.slice(-20);
+      case 'tama_relations': return state.agents.tama.relations.slice(-RELATIONS_LIMIT);
+      case 'tama_feeling': return normalizeFeeling(state.agents.tama.feeling, 'tama');
       case 'tama_thoughts': return state.agents.tama.thoughts.slice(-60);
       case 'avatars':
       case 'tama_avatars': {
@@ -4012,19 +4489,24 @@ ${roleHint}
   async function exportBackup() {
     const payload = {
       app: APP_SLUG,
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       syncMeta: normalizeSyncMeta(state.syncMeta),
+      rules: state.rules,
       messages: state.messages,
       memories: state.agents.toro.memories,
       traits: state.agents.toro.traits,
       lexicon: state.agents.toro.lexicon,
+      relations: state.agents.toro.relations,
+      feeling: normalizeFeeling(state.agents.toro.feeling, 'toro'),
       thoughts: state.agents.toro.thoughts,
       avatars: state.agents.toro.avatars,
       tama: {
         memories: state.agents.tama.memories,
         traits: state.agents.tama.traits,
         lexicon: state.agents.tama.lexicon,
+        relations: state.agents.tama.relations,
+        feeling: normalizeFeeling(state.agents.tama.feeling, 'tama'),
         thoughts: state.agents.tama.thoughts,
         avatars: state.agents.tama.avatars
       }
@@ -4055,9 +4537,12 @@ ${roleHint}
       const text = await file.text();
       const data = JSON.parse(text);
       if (Array.isArray(data.messages)) state.messages = data.messages;
+      state.rules = Array.isArray(data.rules) ? data.rules.map(normalizeRule).slice(-RULES_LIMIT) : [];
       if (Array.isArray(data.memories)) state.agents.toro.memories = data.memories.map(normalizeMemory);
       if (Array.isArray(data.traits)) state.agents.toro.traits = data.traits;
       if (Array.isArray(data.lexicon)) state.agents.toro.lexicon = data.lexicon;
+      state.agents.toro.relations = Array.isArray(data.relations) ? data.relations.map(normalizeRelation).slice(-RELATIONS_LIMIT) : [];
+      state.agents.toro.feeling = data.feeling ? normalizeFeeling(data.feeling, 'toro') : defaultFeeling('toro');
       if (Array.isArray(data.thoughts)) state.agents.toro.thoughts = data.thoughts;
       if (data.avatars && typeof data.avatars === 'object') state.agents.toro.avatars = data.avatars;
 
@@ -4065,6 +4550,8 @@ ${roleHint}
         if (Array.isArray(data.tama.memories)) state.agents.tama.memories = data.tama.memories.map(normalizeMemory);
         if (Array.isArray(data.tama.traits)) state.agents.tama.traits = data.tama.traits;
         if (Array.isArray(data.tama.lexicon)) state.agents.tama.lexicon = data.tama.lexicon;
+        state.agents.tama.relations = Array.isArray(data.tama.relations) ? data.tama.relations.map(normalizeRelation).slice(-RELATIONS_LIMIT) : [];
+        state.agents.tama.feeling = data.tama.feeling ? normalizeFeeling(data.tama.feeling, 'tama') : defaultFeeling('tama');
         if (Array.isArray(data.tama.thoughts)) state.agents.tama.thoughts = data.tama.thoughts;
         if (data.tama.avatars && typeof data.tama.avatars === 'object') state.agents.tama.avatars = data.tama.avatars;
       }
@@ -4072,15 +4559,20 @@ ${roleHint}
       state.syncMeta = data.syncMeta ? normalizeSyncMeta(data.syncMeta) : makeSyncMeta();
       await Promise.all([
         idbSet('sync_meta', state.syncMeta),
+        idbSet('rules', state.rules),
         idbSet('messages', state.messages),
         idbSet('memories', state.agents.toro.memories),
         idbSet('traits', state.agents.toro.traits),
         idbSet('lexicon', state.agents.toro.lexicon),
+        idbSet('relations', state.agents.toro.relations),
+        idbSet('feeling', state.agents.toro.feeling),
         idbSet('thoughts', state.agents.toro.thoughts),
         idbSet('avatars', state.agents.toro.avatars),
         idbSet('tama_memories', state.agents.tama.memories),
         idbSet('tama_traits', state.agents.tama.traits),
         idbSet('tama_lexicon', state.agents.tama.lexicon),
+        idbSet('tama_relations', state.agents.tama.relations),
+        idbSet('tama_feeling', state.agents.tama.feeling),
         idbSet('tama_thoughts', state.agents.tama.thoughts),
         idbSet('tama_avatars', state.agents.tama.avatars)
       ]);
@@ -4378,6 +4870,7 @@ ${roleHint}
     document.querySelectorAll('#memCharTabs .char-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.memoryChar = btn.dataset.char;
+        $('feelingEditor').hidden = true;
         renderMemories();
       });
     });
@@ -4418,7 +4911,57 @@ ${roleHint}
       const tab = state.memoryTab || 'events';
       if (tab === 'events') await addMemories(charId, [{ text: val, importance: 4 }], false);
       else if (tab === 'traits') await addTraits(charId, [{ text: val }]);
-      else await addLexicon(charId, [val]);
+      else if (tab === 'lexicon') await addLexicon(charId, [val]);
+      else if (tab === 'relations') {
+        const target = $('newRelationTarget').value === 'partner' ? 'partner' : 'user';
+        await addRelations(charId, [{ target, text: val, warmth: 4 }]);
+      } else if (tab === 'rules') {
+        const priority = Number($('newRulePriority').value) || 2;
+        await addRules([{ text: val, priority }]);
+      }
+      syncPushSafe();
+    });
+
+    $('btnToggleFeelingEdit').addEventListener('click', () => {
+      const ed = $('feelingEditor');
+      ed.hidden = !ed.hidden;
+      if (!ed.hidden) renderFeelingCard(state.memoryChar || 'toro');
+    });
+
+    $('editFeelingEnergy').addEventListener('input', (e) => {
+      $('valEditFeelingEnergy').textContent = e.target.value;
+    });
+
+    document.querySelectorAll('#feelingPresets .preset-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $('editFeelingLabel').value = btn.dataset.feeling;
+        document.querySelectorAll('#feelingPresets .preset-chip').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+        });
+      });
+    });
+
+    $('btnSaveFeeling').addEventListener('click', async () => {
+      const charId = state.memoryChar || 'toro';
+      const label = $('editFeelingLabel').value.trim();
+      if (!label) return;
+      const energy = Number($('editFeelingEnergy').value) || 3;
+      const note = $('editFeelingNote').value.trim();
+      await updateFeeling(charId, { label, energy, note });
+      $('feelingEditor').hidden = true;
+      renderFeelingCard(charId);
+      showToast(`${agentName(charId)}の気分を更新しました`);
+      syncPushSafe();
+    });
+
+    $('btnResetFeeling').addEventListener('click', async () => {
+      const charId = state.memoryChar || 'toro';
+      const def = defaultFeeling(charId);
+      state.agents[charId].feeling = { ...def, ts: Date.now() };
+      await idbSet(idbKey(charId, 'feeling'), state.agents[charId].feeling);
+      $('feelingEditor').hidden = true;
+      renderFeelingCard(charId);
+      showToast(`${agentName(charId)}の気分を標準に戻しました`);
       syncPushSafe();
     });
 
@@ -4464,6 +5007,7 @@ ${roleHint}
       setApiBusy(false);
       state.busy = false;
       state.messages = [];
+      state.rules = [];
       state.autoStreak = 0;
       state.currentTopic = '';
       state.topicTurns = 0;
@@ -4479,6 +5023,8 @@ ${roleHint}
         state.agents[id].memories = [];
         state.agents[id].traits = [];
         state.agents[id].lexicon = [];
+        state.agents[id].relations = [];
+        state.agents[id].feeling = defaultFeeling(id);
         state.agents[id].thoughts = [];
         state.agents[id].mood = 'normal';
         state.agents[id].turnsSinceReflect = 0;
@@ -4487,14 +5033,19 @@ ${roleHint}
       }
       await Promise.all([
         idbSet('sync_meta', state.syncMeta),
+        idbSet('rules', []),
         idbSet('messages', []),
         idbSet('memories', []),
         idbSet('traits', []),
         idbSet('lexicon', []),
+        idbSet('relations', []),
+        idbSet('feeling', state.agents.toro.feeling),
         idbSet('thoughts', []),
         idbSet('tama_memories', []),
         idbSet('tama_traits', []),
         idbSet('tama_lexicon', []),
+        idbSet('tama_relations', []),
+        idbSet('tama_feeling', state.agents.tama.feeling),
         idbSet('tama_thoughts', [])
       ]);
       renderChat();
@@ -4634,21 +5185,27 @@ ${roleHint}
     const [
       savedIdb,
       savedSyncMeta,
+      savedRules,
       msgs,
-      mems, trs, lexs, ths, avs,
-      tMems, tTrs, tLexs, tThs, tAvs
+      mems, trs, lexs, rels, feel, ths, avs,
+      tMems, tTrs, tLexs, tRels, tFeel, tThs, tAvs
     ] = await Promise.all([
       idbGet(SETTINGS_IDB_KEY, null),
       idbGet('sync_meta', null),
+      idbGet('rules', []),
       idbGet('messages', []),
       idbGet('memories', []),
       idbGet('traits', []),
       idbGet('lexicon', []),
+      idbGet('relations', []),
+      idbGet('feeling', null),
       idbGet('thoughts', []),
       idbGet('avatars', {}),
       idbGet('tama_memories', []),
       idbGet('tama_traits', []),
       idbGet('tama_lexicon', []),
+      idbGet('tama_relations', []),
+      idbGet('tama_feeling', null),
       idbGet('tama_thoughts', []),
       idbGet('tama_avatars', {})
     ]);
@@ -4677,9 +5234,12 @@ ${roleHint}
     applyTheme();
 
     state.messages = msgs || [];
+    state.rules = (savedRules || []).map(normalizeRule);
     state.agents.toro.memories = (mems || []).map(normalizeMemory);
     state.agents.toro.traits = trs || [];
     state.agents.toro.lexicon = lexs || [];
+    state.agents.toro.relations = (rels || []).map(normalizeRelation);
+    state.agents.toro.feeling = feel ? normalizeFeeling(feel, 'toro') : defaultFeeling('toro');
     state.agents.toro.thoughts = ths || [];
     state.agents.toro.avatars = avs || {};
     state.agents.toro.turnsSinceReflect = Number(loadLocal('toro_turns_since_reflect', 0)) || 0;
@@ -4688,6 +5248,8 @@ ${roleHint}
     state.agents.tama.memories = (tMems || []).map(normalizeMemory);
     state.agents.tama.traits = tTrs || [];
     state.agents.tama.lexicon = tLexs || [];
+    state.agents.tama.relations = (tRels || []).map(normalizeRelation);
+    state.agents.tama.feeling = tFeel ? normalizeFeeling(tFeel, 'tama') : defaultFeeling('tama');
     state.agents.tama.thoughts = tThs || [];
     state.agents.tama.avatars = tAvs || {};
     state.agents.tama.turnsSinceReflect = Number(loadLocal('tama_turns_since_reflect', 0)) || 0;
