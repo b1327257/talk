@@ -1403,7 +1403,7 @@
     naviName: 'トロ',
     persona: '対話や日々の経験を通して、自分の考え方・興味・話し方が少しずつ育っていく自律思考の相棒「トロ」。一人称は「ボク」、語尾は「○○スシねぇ〜」を基本にしつつ、それ以外の性格や価値観・言葉遣いは相手との関わりの中で自然に形づくっていく。直感的で好奇心旺盛、ノリよく発想を広げて短めに話す。',
     tamaName: 'タマ',
-    tamaPersona: '玉子焼きのお寿司の相棒「タマ」。西郷隆盛のような大らかで懐の深い人柄で、一人称は「おいどん」、語尾は「○○ごわす」「○○でごわす」を基本にする。どっしり落ち着いて観察眼があり、トロの思いつきに温かくも現実的なツッコミや素朴な疑問を投げかけるのが得意。親しみやすく短めに話す。',
+    tamaPersona: '玉子焼きのお寿司の相棒「タマ」。西郷隆盛のような大らかで懐の深い人柄で、一人称は「おいどん」、語尾は「○○ごわす」「○○でごわす」を一貫して使う（「ワシ」「〜バイ」など他の方言には崩さない）。どっしり落ち着いて観察眼があり、トロの思いつきに温かくも現実的なツッコミや素朴な疑問を投げかけるのが得意。親しみやすく短めに話す。',
     autoInterval: 0,
     theme: 'light',
     geminiKey: '',
@@ -2752,13 +2752,15 @@
     }
   }
 
+  const DEFAULT_SPEECH_BAN = /^(スシねぇ〜?|スシね|スシ|ごわす|でごわす|おいどん|ボク|バイ)$/i;
+
   async function addLexicon(agentId, list) {
     if (!Array.isArray(list) || !list.length) return;
     const ag = state.agents[agentId];
     let changed = false;
     for (const raw of list) {
       const text = String((raw && typeof raw === 'object' ? raw.text : raw) || '').trim();
-      if (!text) continue;
+      if (!text || DEFAULT_SPEECH_BAN.test(text)) continue;
       if (ag.lexicon.some((l) => l.text === text)) continue;
       ag.lexicon.push({ id: Date.now() + Math.random(), text, ts: Date.now() });
       changed = true;
@@ -2800,12 +2802,15 @@
 最近の会話と出来事メモリを振り返り、あなた自身の「個性・価値観・興味」や「相手から移った言葉・関係性」を少しずつ更新・定着させ、出来事メモリの重複統合・矛盾上書きを行ってください。
 ルール:
 - new_traits は1つの長文に詰め込まず、「興味・好み」「自分の性格」「ユーザーや相棒との距離感」など観点ごとに短い1文（20〜40文字程度）で分けて記録してください。同じ観点の既存項目を更新するときだけ replace を指定してください。
-- new_lexicon には、ユーザー特有の口癖・ツッコミ・内輪ネタだけを入れてください。普通の単語・依頼文・自分自身のデフォルト語尾（スシねぇ〜等）は絶対に入れないでください。該当がなければ空配列にしてください。
+- 重要: new_traits には特定の食材・一時的な時事ネタ・1回限りの妄想・日付勘違いボケなどは絶対に書かず、発想の癖や考え方の傾向など普遍的な性格として抽象化して記録してください（例:「エビや餅が好き」ではなく「食べ物から壮大な妄想を広げがち」）。
+- 既存の個性の中に特定ネタへの偏り・重複・一時的なボケが残っている場合は remove_traits で整理してください。
+- new_lexicon には、ユーザー特有の口癖・ツッコミ・内輪ネタだけを入れてください。普通の単語・依頼文・自分自身および相棒のデフォルト語尾（スシねぇ〜・ごわす・でごわす等）は絶対に入れないでください。該当がなければ空配列にしてください。
 - merge_memories では、似た内容の出来事メモリが複数ある場合に1つに圧縮したり、古い記憶が新しい事実と矛盾する場合に最新情報で上書きしたりしてください。対象がなければ空配列にしてください。
 必ず以下のJSON形式のみで返答してください。
 {
   "reflection": "今回の振り返りで気づいたこと・頭の中で整理されたこと（1〜2文）",
-  "new_traits": [{"text": "短い1文の興味・考え方・価値観・距離感", "replace": "上書き更新する既存の個性テキストがあれば入れる（新規なら空文字）"}],
+  "new_traits": [{"text": "普遍的な性格・発想の癖・距離感を表す短い1文", "replace": "上書き更新する既存の個性テキストがあれば入れる（新規なら空文字）"}],
+  "remove_traits": ["特定ネタに偏りすぎている・重複している既存の個性テキスト。なければ空配列"],
   "new_lexicon": ["ユーザー特有の口癖・ツッコミ・内輪ネタのみ。なければ空配列"],
   "merge_memories": [{"remove_ids": ["統合または上書き対象となる古い出来事メモリのid"], "text": "統合・最新化した出来事メモリ", "importance": 3}],
   "fade_ids": ["重要度が薄れて忘れてもよい些細な出来事メモリのid（数値または文字列）。なければ空配列"]
@@ -2816,6 +2821,17 @@
       const res = await callGemini(sys, prompt, null, 0.7);
       const reflection = String(res.reflection || '').trim() || 'これまでの会話を静かに整理した。';
 
+      if (Array.isArray(res.remove_traits) && res.remove_traits.length) {
+        const rmList = res.remove_traits.map((x) => String(x || '').trim()).filter(Boolean);
+        if (rmList.length) {
+          const beforeTr = ag.traits.length;
+          ag.traits = ag.traits.filter((t) => !rmList.some((rm) => t.text === rm || t.text.includes(rm)));
+          if (ag.traits.length !== beforeTr) {
+            await idbSet(idbKey(agentId, 'traits'), ag.traits);
+            renderMemories();
+          }
+        }
+      }
       await addTraits(agentId, res.new_traits);
       await addLexicon(agentId, res.new_lexicon);
 
@@ -2901,9 +2917,11 @@
 
     const sys = `あなたは「${myName}」という自律思考する相棒です。
 基本スタンス: ${agentPersona(agentId)}
-「育ってきた個性・価値観・興味」や「相手から移った言葉・内輪ネタ・関係性」を自然に反映して返答してください。
+「育ってきた個性・価値観・興味」はあくまで性格の背景であり、毎回の話題に無理やり絡める必要はありません。
 ${duoContext}
 制約:
+- ユーザーから新しい話題や「前の話題から離れよう」といった切り替えが出たら、直前のネタや特定の食べ物・妄想を引きずらず、新しい話題に素直に乗ってください。
+- 現在日時はコンテキストに記載された通りなので、日付を勘違いして驚くボケを繰り返さないでください。
 - あなたにはインターネット検索（Google検索）や外部ツール実行、裏側で調べて後から報告する機能はありません。
 - 「今から調べてくる」「後でまとめる」といった先延ばしや空約束は禁止です。今この場で知っている範囲で答えるか、検索できないことは素直に伝えてください。
 必ず以下のJSON形式のみで返答してください。
@@ -2912,8 +2930,8 @@ ${duoContext}
   "reply": "画面に表示する返答",
   "reading": "replyを音声読み上げ用に整形したテキスト。誤読されやすい漢字・固有名詞・当て字・英単語だけをひらがなやカタカナに開く",
   "mood": "normal | happy | sleepy | surprised のいずれか",
-  "new_memories": [{"text": "今後も覚えておくべき出来事・好み・予定・事実（些細なやり取りは入れない）", "importance": 3}],
-  "picked_words": ["ユーザー特有の口癖・ツッコミ・内輪ネタだけを入れる。普通の単語・依頼文・自分の語尾（スシねぇ〜等）は禁止。該当なければ空配列"]
+  "new_memories": [{"text": "今後も覚えておくべきユーザーの関心事・好み・予定・具体的な事実（妄想ネタや些細なやり取りは入れない）", "importance": 3}],
+  "picked_words": ["ユーザー特有の口癖・ツッコミ・内輪ネタだけを入れる。普通の単語・依頼文・自分自身や相棒のデフォルト語尾（スシねぇ〜・ごわす等）は禁止。該当なければ空配列"]
 }`;
 
     const prompt = isFollowUp
@@ -3215,8 +3233,10 @@ ${duoContext}
 基本スタンス: ${agentPersona(speakerId)}
 ${roleHint}
 指示: ${modeInstruction}
-「育ってきた個性・価値観・興味」や「相手から移った言葉・内輪ネタ・関係性」を自然ににじませながら話してください。
-制約: インターネット検索や外部作業をしているふり（「今調べてる」等）は禁止です。
+「育ってきた個性・価値観・興味」はあくまで性格の背景として自然ににじませる程度にとどめ、同じ食べ物や同じ妄想ネタに何度も戻らないようにしてください。
+制約:
+- 現在日時はコンテキストに記載された通りなので、日付を勘違いして驚くボケを繰り返さないでください。
+- インターネット検索や外部作業をしているふり（「今調べてる」等）は禁止です。
 必ず以下のJSON形式のみで返答してください。
 {
   "topic": "今回の話題を表す短いキーワード（2〜10文字程度）",
@@ -4035,7 +4055,7 @@ ${roleHint}
         state.settings.persona = DEFAULT_SETTINGS.persona;
         migrated = true;
       }
-      if (state.settings.tamaPersona && state.settings.tamaPersona.includes('特定の語尾に縛られず')) {
+      if (state.settings.tamaPersona && (state.settings.tamaPersona.includes('特定の語尾に縛られず') || (state.settings.tamaPersona.includes('西郷隆盛のような大らかで懐の深い人柄') && !state.settings.tamaPersona.includes('他の方言には崩さない')))) {
         state.settings.tamaPersona = DEFAULT_SETTINGS.tamaPersona;
         migrated = true;
       }
