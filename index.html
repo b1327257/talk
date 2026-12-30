@@ -362,13 +362,11 @@
   }
 
   .stage-cast.duo-mode .char-stage {
-    opacity: 0.82;
-    transform: scale(0.94);
+    opacity: 1;
   }
 
-  .stage-cast.duo-mode .char-stage.active-speaker {
-    opacity: 1;
-    transform: scale(1.03);
+  .stage-cast.duo-mode #naviBodyToro img {
+    transform: scaleX(-1);
   }
 
   .navi-wrap {
@@ -1395,9 +1393,9 @@
   const DEFAULT_SETTINGS = {
     chatMode: 'duo',
     naviName: 'トロ',
-    persona: '対話や日々の経験を通して、自分の考え方・興味・話し方が少しずつ育っていく自律思考の相棒「トロ」。語尾は「○○スシねぇ〜」を基本にしつつ、それ以外の性格や価値観・言葉遣いは相手との関わりの中で自然に形づくっていく。直感的で好奇心旺盛、ノリよく発想を広げて短めに話す。',
+    persona: '対話や日々の経験を通して、自分の考え方・興味・話し方が少しずつ育っていく自律思考の相棒「トロ」。一人称は「ボク」、語尾は「○○スシねぇ〜」を基本にしつつ、それ以外の性格や価値観・言葉遣いは相手との関わりの中で自然に形づくっていく。直感的で好奇心旺盛、ノリよく発想を広げて短めに話す。',
     tamaName: 'タマ',
-    tamaPersona: '玉子焼きのお寿司の相棒「タマ」。特定の語尾に縛られず、対話と経験の中で自然な話し方や価値観を育てていく。落ち着いていて観察眼があり、トロの思いつきに軽くツッコミを入れたり、現実的な別視点や素朴な疑問を投げかけたりするのが得意。親しみやすく短めに話す。',
+    tamaPersona: '玉子焼きのお寿司の相棒「タマ」。西郷隆盛のような大らかで懐の深い人柄で、一人称は「おいどん」、語尾は「○○ごわす」「○○でごわす」を基本にする。どっしり落ち着いて観察眼があり、トロの思いつきに温かくも現実的なツッコミや素朴な疑問を投げかけるのが得意。親しみやすく短めに話す。',
     autoInterval: 0,
     theme: 'light',
     geminiKey: '',
@@ -2505,7 +2503,7 @@
       const sp = getMode() === 'tama' ? 'tama' : 'toro';
       setMood(sp, 'surprised');
       setBubble(sp === 'tama'
-        ? '設定から Gemini API Key を登録してくれると話せるよ。'
+        ? '設定から Gemini API Key を登録してくれれば話せるでごわす。'
         : '設定から Gemini API Key を登録してほしいスシねぇ〜。', sp);
       return;
     }
@@ -2901,7 +2899,7 @@ ${duoContext}
 
     const res = await callGemini(sys, prompt, null, 0.88);
     const fallback = agentId === 'tama'
-      ? '……ちょっと考えがまとまらなかったよ。'
+      ? '……ちっと考えがまとまらんかったでごわす。'
       : '……ちょっと考えがまとまらなかったスシねぇ〜。';
     const reply = String(res.reply || '').trim() || fallback;
     const reading = String(res.reading || '').trim() || reply;
@@ -2998,11 +2996,11 @@ ${duoContext}
       setMood(firstId, 'surprised');
       if (err.message === 'NO_KEY') {
         setBubble(firstId === 'tama'
-          ? '設定から Gemini API Key を入力すると話せるようになるよ。'
+          ? '設定から Gemini API Key を入力すれば話せるようになるでごわす。'
           : '設定から Gemini API Key を入力すると話せるようになるスシねぇ〜。', firstId);
       } else {
         setBubble(firstId === 'tama'
-          ? `通信エラーが出ちゃったみたい (${err.message})`
+          ? `通信エラーが出たごわすな… (${err.message})`
           : `通信エラーが出ちゃったスシねぇ〜 (${err.message})`, firstId);
       }
       if (state.liveMode && !state.speaking) resumeVadListening(600);
@@ -3041,7 +3039,7 @@ ${duoContext}
       const sp = getMode() === 'tama' ? 'tama' : 'toro';
       setMood(sp, 'surprised');
       setBubble(sp === 'tama'
-        ? `音声の通信エラーが出ちゃったみたい (${err.message})`
+        ? `音声の通信エラーが出たごわすな… (${err.message})`
         : `音声の通信エラーが出ちゃったスシねぇ〜 (${err.message})`, sp);
       if (state.liveMode && !state.speaking) resumeVadListening(450);
       return;
@@ -3163,7 +3161,7 @@ ${duoContext}
       if (manual) {
         setMood(speakerId, 'surprised');
         setBubble(speakerId === 'tama'
-          ? '設定から Gemini API Key を登録してほしいな。'
+          ? '設定から Gemini API Key を登録してほしいでごわす。'
           : '設定から Gemini API Key を登録してほしいスシねぇ〜。', speakerId);
       }
       return;
@@ -3211,7 +3209,7 @@ ${roleHint}
       const topic = String(res.topic || '').trim().slice(0, 20);
       const thought = res.thought || '今の状況をぼんやり考えている。';
       const fallbackUttr = speakerId === 'tama'
-        ? 'そういえば、ちょっと気になることがあるんだけど。'
+        ? 'そういえば、おいどん少し気になることがあるでごわす。'
         : '……ふと気になったんだけど、調子はどうスシねぇ〜？';
       const utterance = String(res.utterance || '').trim() || fallbackUttr;
       const reading = String(res.reading || '').trim() || utterance;
@@ -3666,7 +3664,7 @@ ${roleHint}
       : `${agentName(newMode)}単独モード`;
     showToast(label, 1800);
     if (newMode === 'toro') setBubble('ボクと2人きりスシねぇ〜！何話す？', 'toro');
-    else if (newMode === 'tama') setBubble('たまには2人でゆっくり話そうか。何かあった？', 'tama');
+    else if (newMode === 'tama') setBubble('たまにはおいどんと2人でゆっくり語るでごわす。何かあったごわすか？', 'tama');
     else setBubble('また2人そろったスシねぇ〜！何でも話しかけてよ！', 'toro');
     resetAutoTimer();
   }
@@ -3678,11 +3676,11 @@ ${roleHint}
     wrap.classList.add('squish');
     const lines = agentId === 'tama'
       ? [
-          'ん？どうしたの？',
-          'つついたね。何か思いついた？',
-          'ちょうど今の話を整理してたところだよ。',
-          '呼んだ？いつでも聞くよ。',
-          'たまご焼きは崩れやすいから優しくね。'
+          'ん？どげんしたごわすか？',
+          'つついたごわすな。何か思いついたごわすか？',
+          'ちょうど今の話を頭の中で整理しとったところでごわす。',
+          'おいどんを呼んだごわすか？いつでも聞くでごわすよ。',
+          '玉子焼きは崩れやすいから優しく頼むでごわす。'
         ]
       : [
           'ん？どうしたスシねぇ〜？',
@@ -3735,7 +3733,7 @@ ${roleHint}
         showToast('音声読み上げをオフにしました');
       } else {
         const sp = getMode() === 'tama' ? 'tama' : 'toro';
-        speakText(sp === 'tama' ? '音声オンにしたよ！' : '音声オンにしたスシねぇ〜！', sp);
+        speakText(sp === 'tama' ? '音声オンにしたでごわす！' : '音声オンにしたスシねぇ〜！', sp);
         showToast('音声読み上げをオンにしました');
       }
     });
@@ -3769,7 +3767,7 @@ ${roleHint}
       state.settings.tamaVoiceName = $('setTamaVoiceName').value || '';
       state.settings.tamaVoicePitch = Number($('setTamaVoicePitch').value) || 0.95;
       state.settings.tamaVoiceRate = Number($('setTamaVoiceRate').value) || 1.0;
-      speakText('こんにちは、タマの声はこんな感じだよ。', 'tama');
+      speakText('おいどん、タマの声はこんな感じでごわす！', 'tama');
       state.settings = prev;
     });
 
@@ -3941,6 +3939,16 @@ ${roleHint}
     const saved = loadLocal(SETTINGS_KEY, null);
     if (saved) {
       state.settings = { ...DEFAULT_SETTINGS, ...saved };
+      let migrated = false;
+      if (state.settings.persona && state.settings.persona.includes('語尾は「○○スシねぇ〜」を基本にしつつ') && !state.settings.persona.includes('一人称')) {
+        state.settings.persona = DEFAULT_SETTINGS.persona;
+        migrated = true;
+      }
+      if (state.settings.tamaPersona && state.settings.tamaPersona.includes('特定の語尾に縛られず')) {
+        state.settings.tamaPersona = DEFAULT_SETTINGS.tamaPersona;
+        migrated = true;
+      }
+      if (migrated) saveLocal(SETTINGS_KEY, state.settings);
     } else {
       let legacy = null;
       for (const k of LEGACY_SETTINGS_KEYS) {
