@@ -1485,6 +1485,9 @@
     lastSpeaker: 'tama',
     speakingAgent: null,
     busy: false,
+    apiBusy: false,
+    apiController: null,
+    reflectController: null,
     convoEpoch: 0,
     lastSentText: '',
     lastSentAt: 0,
@@ -1780,6 +1783,90 @@
   function setStatus(mode) {
     const dot = $('statusDot');
     dot.className = 'status-dot' + (mode ? ' ' + mode : '');
+  }
+
+  function makeAbortError() {
+    const err = new Error('ABORTED');
+    err.name = 'AbortError';
+    return err;
+  }
+
+  function isAbortError(err) {
+    return !!(err && (err.name === 'AbortError' || err.message === 'ABORTED'));
+  }
+
+  function isTransientApiError(err) {
+    const msg = String(err?.message || '');
+    return /HTTP (429|500|502|503|504)|TIMEOUT|NETWORK/i.test(msg);
+  }
+
+  function abortableSleep(ms, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal && signal.aborted) { reject(makeAbortError()); return; }
+      const onAbort = () => {
+        clearTimeout(t);
+        reject(makeAbortError());
+      };
+      const t = setTimeout(() => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  function setApiBusy(flag) {
+    state.apiBusy = !!flag;
+    const btn = $('btnSend');
+    if (btn) btn.disabled = state.apiBusy;
+  }
+
+  function abortActiveApi() {
+    if (state.apiController) {
+      try { state.apiController.abort(); } catch {}
+      state.apiController = null;
+    }
+  }
+
+  function abortReflectApi() {
+    if (state.reflectController) {
+      try { state.reflectController.abort(); } catch {}
+      state.reflectController = null;
+    }
+  }
+
+  function setThinkingBubble(agentId) {
+    const msg = agentId === 'tama'
+      ? '考え中でごわす…'
+      : '考え中スシねぇ〜…';
+    setBubble(msg, agentId);
+  }
+
+  function formatApiErrorBubble(agentId, err) {
+    const msg = String(err?.message || 'ERROR');
+    if (msg === 'NO_KEY') {
+      return agentId === 'tama'
+        ? '設定から Gemini API Key を入力すれば話せるようになるでごわす。'
+        : '設定から Gemini API Key を入力すると話せるようになるスシねぇ〜。';
+    }
+    if (msg === 'HTTP 503') {
+      return agentId === 'tama'
+        ? '今サーバーが混み合っとるみたいでごわす…少し置いてから話しかけてほしいでごわす。(HTTP 503)'
+        : '今サーバーが混み合ってるみたいスシねぇ〜…少し置いてまた話しかけてね。(HTTP 503)';
+    }
+    if (msg === 'HTTP 429') {
+      return agentId === 'tama'
+        ? '無料枠か回数制限に当たったみたいでごわすな…少し待ってから頼むでごわす。(HTTP 429)'
+        : '無料枠か回数制限に当たったみたいスシねぇ〜…少し待ってみてね。(HTTP 429)';
+    }
+    if (msg === 'TIMEOUT') {
+      return agentId === 'tama'
+        ? '返答が時間切れになったでごわすな…もう一度試してほしいでごわす。'
+        : '返答がタイムアウトしちゃったスシねぇ〜…もう一回送ってみてね。';
+    }
+    return agentId === 'tama'
+      ? `通信エラーが出たごわすな… (${msg})`
+      : `通信エラーが出ちゃったスシねぇ〜 (${msg})`;
   }
 
   function renderChat() {
@@ -2658,14 +2745,14 @@
   }
 
   function isUserActive() {
-    if (state.busy || state.inputFocused || state.liveMode || state.listening || state.recording || state.speaking) return true;
+    if (state.apiBusy || state.busy || state.inputFocused || state.liveMode || state.listening || state.recording || state.speaking) return true;
     if ($('chatInput').value.trim().length > 0) return true;
     if ($('dlgSettings').open || $('dlgMemories').open || $('dlgThoughts').open) return true;
     return false;
   }
 
-  // --- Gemini API with retry + 3.5 Lite -> 3.5 Flash fallback ---
-  async function callGemini(systemPrompt, userPrompt, audioPart = null, temperature = 0.85) {
+  // --- Gemini API with AbortSignal, timeout, jittered backoff & 3.5 Lite -> 3.5 Flash fallback ---
+  async function callGemini(systemPrompt, userPrompt, audioPart = null, temperature = 0.85, signal = null) {
     const key = cleanInput(state.settings.geminiKey);
     const model = cleanInput(state.settings.geminiModel) || 'gemini-3.5-flash-lite';
     if (!key) throw new Error('NO_KEY');
@@ -2685,26 +2772,48 @@
     const modelsToTry = model === 'gemini-3.5-flash-lite'
       ? [model, model, 'gemini-3.5-flash']
       : [model, model, model];
+    const retryDelays = [1200, 2600];
     let res = null;
     let lastErr = null;
     for (let attempt = 0; attempt < modelsToTry.length; attempt++) {
+      if (signal && signal.aborted) throw makeAbortError();
       const m = modelsToTry[attempt];
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`;
+      res = null;
+
+      const reqCtrl = new AbortController();
+      let timedOut = false;
+      const onParentAbort = () => reqCtrl.abort();
+      if (signal) signal.addEventListener('abort', onParentAbort, { once: true });
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        reqCtrl.abort();
+      }, 25000);
+
       try {
         res = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+          body: JSON.stringify(payload),
+          signal: reqCtrl.signal
         });
         if (res.ok || ![429, 500, 502, 503, 504].includes(res.status)) break;
         lastErr = new Error(`HTTP ${res.status}`);
       } catch (e) {
-        lastErr = e;
+        if (signal && signal.aborted) throw makeAbortError();
+        lastErr = timedOut ? new Error('TIMEOUT') : (e || new Error('NETWORK'));
+      } finally {
+        clearTimeout(timeoutId);
+        if (signal) signal.removeEventListener('abort', onParentAbort);
       }
+
       if (attempt < modelsToTry.length - 1) {
-        await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+        const base = retryDelays[attempt] || 2000;
+        const jitter = Math.floor(Math.random() * 400);
+        await abortableSleep(base + jitter, signal);
       }
     }
+    if (signal && signal.aborted) throw makeAbortError();
     if (!res) throw (lastErr || new Error('NETWORK'));
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
@@ -2880,6 +2989,10 @@
   async function reflectAndConsolidate(agentId, manual = false) {
     const ag = state.agents[agentId];
     if (ag.reflecting) return;
+    if (state.apiBusy) {
+      if (manual) showToast('返答を作成中です…少し待ってね');
+      return;
+    }
     if (manual && state.busy) return;
     if (!cleanInput(state.settings.geminiKey)) {
       if (manual) showToast('Gemini API Keyを設定してください');
@@ -2890,12 +3003,21 @@
       return;
     }
     ag.reflecting = true;
+    let ctrl = null;
     if (manual) {
+      abortReflectApi();
       clearTimeout(state.autoTimer);
       state.autoTimer = null;
+      ctrl = new AbortController();
+      state.apiController = ctrl;
+      setApiBusy(true);
       state.busy = true;
       setStatus('thinking');
       setMood(agentId, 'thinking');
+    } else {
+      abortReflectApi();
+      ctrl = new AbortController();
+      state.reflectController = ctrl;
     }
 
     const memLines = ag.memories.slice(-30)
@@ -2923,7 +3045,8 @@
 
     try {
       const prompt = `${buildIdentityBlock(agentId)}\n\n【出来事メモリ一覧】\n${memLines}\n\n【直近の会話】\n${chatLines}\n\nこれらを振り返って記憶と個性を整理してください。`;
-      const res = await callGemini(sys, prompt, null, 0.7);
+      const res = await callGemini(sys, prompt, null, 0.7, ctrl.signal);
+      if (ctrl.signal.aborted) return;
       const reflection = String(res.reflection || '').trim() || 'これまでの会話を静かに整理した。';
 
       if (Array.isArray(res.remove_traits) && res.remove_traits.length) {
@@ -3011,6 +3134,7 @@
       }
       syncPushSafe();
     } catch (err) {
+      if (isAbortError(err)) return;
       if (manual) {
         setStatus('error');
         setMood(agentId, 'normal');
@@ -3019,14 +3143,18 @@
     } finally {
       ag.reflecting = false;
       if (manual) {
+        if (state.apiController === ctrl) state.apiController = null;
+        setApiBusy(false);
         state.busy = false;
         resetAutoTimer();
+      } else {
+        if (state.reflectController === ctrl) state.reflectController = null;
       }
     }
   }
 
   // --- Single Agent Reply Helper (Fetch + Commit split for prefetch & clean interruption) ---
-  async function fetchAgentReply(agentId, userText, isFollowUp = false, firstSpeakerId = null, firstReply = '') {
+  async function fetchAgentReply(agentId, userText, isFollowUp = false, firstSpeakerId = null, firstReply = '', signal = null) {
     const myName = agentName(agentId);
     const otherName = agentName(partnerId(agentId));
     const mode = getMode();
@@ -3060,7 +3188,7 @@ ${duoContext}
       ? `${buildContextBlock(agentId, userText)}\n\n【今回のユーザー発言】\n${userText}\n\n【直前の${otherName}の返答】\n${firstReply}\n\nこれに続けて一言乗っかってください。`
       : `${buildContextBlock(agentId, userText)}\n\n【今回のユーザー発言】\n${userText}`;
 
-    const res = await callGemini(sys, prompt, null, 0.88);
+    const res = await callGemini(sys, prompt, null, 0.88, signal);
     const fallback = agentId === 'tama'
       ? '……ちっと考えがまとまらんかったでごわす。'
       : '……ちょっと考えがまとまらなかったスシねぇ〜。';
@@ -3116,9 +3244,7 @@ ${duoContext}
     renderChat();
     renderThoughts();
 
-    if (shouldAutoReflect(agentId) && !ag.reflecting) {
-      reflectAndConsolidate(agentId, false);
-    }
+    // Auto-reflect is triggered after the turn finishes so it never collides with prefetch or next reply
   }
 
   function pickFirstSpeakerForUser(text) {
@@ -3137,16 +3263,26 @@ ${duoContext}
   async function sendMessage(text) {
     const trimmed = text.trim();
     if (!trimmed) return;
+    // Block sending only while a Gemini API call is actually in flight (speech playback can be interrupted)
+    if (state.apiBusy) {
+      showToast('返答を作成中です…少し待ってね', 1400);
+      return;
+    }
     const now = Date.now();
     if (trimmed === state.lastSentText && now - state.lastSentAt < 650) return;
     state.lastSentText = trimmed;
     state.lastSentAt = now;
 
-    // Interrupt any ongoing speech, follow-up, or autonomous banter immediately
+    // Stop any background reflection or ongoing speech cleanly
+    abortReflectApi();
     const myEpoch = ++state.convoEpoch;
     clearTimeout(state.autoTimer);
     state.autoTimer = null;
     stopSpeaking();
+
+    const ctrl = new AbortController();
+    state.apiController = ctrl;
+    setApiBusy(true);
     state.busy = true;
     setStatus('thinking');
 
@@ -3165,33 +3301,44 @@ ${duoContext}
       setMood(secondId, 'normal');
     }
     state.activeSpeaker = firstId;
-    renderStage();
+    setThinkingBubble(firstId);
 
     try {
-      const r1 = await fetchAgentReply(firstId, trimmed, false);
-      if (myEpoch !== state.convoEpoch) return;
+      const r1 = await fetchAgentReply(firstId, trimmed, false, null, '', ctrl.signal);
+      if (myEpoch !== state.convoEpoch || ctrl.signal.aborted) return;
 
       await commitAgentReply(firstId, r1);
       setStatus('online');
       syncPushSafe();
 
-      // Start 1st character speech and prefetch 2nd character reply in parallel
+      // Start 1st character speech; prefetch 2nd character reply in parallel (Send stays locked only until fetch finishes)
       const speak1Promise = speakAsync(r1.reading, firstId);
       let prefetch2Promise = null;
       if (mode === 'duo' && getMode() === 'duo') {
         setMood(secondId, 'thinking');
-        prefetch2Promise = fetchAgentReply(secondId, trimmed, true, firstId, r1.reply)
-          .catch((err) => ({ _error: err }));
+        prefetch2Promise = fetchAgentReply(secondId, trimmed, true, firstId, r1.reply, ctrl.signal)
+          .catch((err) => ({ _error: err }))
+          .finally(() => {
+            if (myEpoch === state.convoEpoch) {
+              if (state.apiController === ctrl) state.apiController = null;
+              setApiBusy(false);
+              state.busy = false;
+            }
+          });
+      } else {
+        // Solo mode: unlock Send right away while the character finishes speaking
+        if (state.apiController === ctrl) state.apiController = null;
+        setApiBusy(false);
+        state.busy = false;
       }
 
       await speak1Promise;
       if (myEpoch !== state.convoEpoch) return;
 
       if (prefetch2Promise && getMode() === 'duo') {
-        setStatus('thinking');
         state.activeSpeaker = secondId;
         renderStage();
-        if (state.liveMode) setLiveStatus(`${agentName(secondId)}が考え中…`);
+        if (state.apiBusy && state.liveMode) setLiveStatus(`${agentName(secondId)}が考え中…`);
         const r2 = await prefetch2Promise;
         if (myEpoch !== state.convoEpoch || getMode() !== 'duo') return;
         if (r2 && !r2._error) {
@@ -3202,28 +3349,40 @@ ${duoContext}
         } else {
           setMood(secondId, 'normal');
           setStatus('online');
+          if (r2 && r2._error && !isAbortError(r2._error)) {
+            showToast(`${agentName(secondId)}は今混み合っててスキップされたよ (${r2._error.message})`, 2600);
+          }
         }
       }
 
       if (myEpoch !== state.convoEpoch) return;
+
+      // Trigger at most one background auto-reflect once both speech & API calls are done
+      const reflectTarget = (mode === 'duo' && shouldAutoReflect(secondId) && !state.agents[secondId].reflecting)
+        ? secondId
+        : ((shouldAutoReflect(firstId) && !state.agents[firstId].reflecting) ? firstId : null);
+      if (reflectTarget && !state.apiBusy) {
+        reflectAndConsolidate(reflectTarget, false);
+      }
+
       if (state.liveMode) resumeVadListening(950);
       else resetAutoTimer();
     } catch (err) {
-      if (myEpoch !== state.convoEpoch) return;
+      if (myEpoch !== state.convoEpoch || isAbortError(err)) return;
       setStatus('error');
       setMood(firstId, 'surprised');
-      if (err.message === 'NO_KEY') {
-        setBubble(firstId === 'tama'
-          ? '設定から Gemini API Key を入力すれば話せるようになるでごわす。'
-          : '設定から Gemini API Key を入力すると話せるようになるスシねぇ〜。', firstId);
+      setBubble(formatApiErrorBubble(firstId, err), firstId);
+      if (state.liveMode && !state.speaking) {
+        resumeVadListening(isTransientApiError(err) ? 1500 : 600);
       } else {
-        setBubble(firstId === 'tama'
-          ? `通信エラーが出たごわすな… (${err.message})`
-          : `通信エラーが出ちゃったスシねぇ〜 (${err.message})`, firstId);
+        const autoSec = Number(state.settings.autoInterval) || 0;
+        const cooldownSec = (autoSec > 0 && isTransientApiError(err)) ? Math.max(autoSec, 15) : null;
+        resetAutoTimer(cooldownSec);
       }
-      if (state.liveMode && !state.speaking) resumeVadListening(600);
     } finally {
       if (myEpoch === state.convoEpoch) {
+        if (state.apiController === ctrl) state.apiController = null;
+        setApiBusy(false);
         state.busy = false;
         if (state.agents.toro.mood === 'thinking') setMood('toro', 'normal');
         if (state.agents.tama.mood === 'thinking') setMood('tama', 'normal');
@@ -3232,7 +3391,11 @@ ${duoContext}
   }
 
   async function sendAudioMessage(base64Audio, mimeType) {
-    if (state.busy) return;
+    if (state.apiBusy || state.busy) return;
+    abortReflectApi();
+    const ctrl = new AbortController();
+    state.apiController = ctrl;
+    setApiBusy(true);
     state.busy = true;
     setStatus('thinking');
     if (state.liveMode) setLiveStatus('聞き取りを文字起こし中…');
@@ -3249,22 +3412,24 @@ ${duoContext}
         sttSys,
         'この音声を文字起こししてください。',
         { mimeType, data: base64Audio },
-        0.0
+        0.0,
+        ctrl.signal
       );
+      if (ctrl.signal.aborted) return;
       transcript = String(sttRes.transcript || '').trim();
     } catch (err) {
-      state.busy = false;
+      if (isAbortError(err)) return;
       setStatus('error');
       const sp = getMode() === 'tama' ? 'tama' : 'toro';
       setMood(sp, 'surprised');
-      setBubble(sp === 'tama'
-        ? `音声の通信エラーが出たごわすな… (${err.message})`
-        : `音声の通信エラーが出ちゃったスシねぇ〜 (${err.message})`, sp);
-      if (state.liveMode && !state.speaking) resumeVadListening(450);
+      setBubble(formatApiErrorBubble(sp, err), sp);
+      if (state.liveMode && !state.speaking) resumeVadListening(isTransientApiError(err) ? 1500 : 450);
       return;
+    } finally {
+      if (state.apiController === ctrl) state.apiController = null;
+      setApiBusy(false);
+      state.busy = false;
     }
-
-    state.busy = false;
 
     if (!transcript) {
       setStatus('online');
@@ -3369,6 +3534,10 @@ ${duoContext}
   }
 
   async function thinkAutonomously(manual = false) {
+    if (state.apiBusy) {
+      if (manual) showToast('返答を作成中です…少し待ってね', 1400);
+      return;
+    }
     if (!manual && state.busy) return;
     const mode = getMode();
     const speakerId = mode === 'duo'
@@ -3391,18 +3560,23 @@ ${duoContext}
       return;
     }
 
+    abortReflectApi();
     if (manual) {
       ++state.convoEpoch;
       stopSpeaking();
     }
     const myEpoch = state.convoEpoch;
+    const ctrl = new AbortController();
+    state.apiController = ctrl;
     clearTimeout(state.autoTimer);
     state.autoTimer = null;
+    setApiBusy(true);
     state.busy = true;
     setStatus('thinking');
     setMood(speakerId, 'thinking');
     state.activeSpeaker = speakerId;
-    renderStage();
+    if (manual) setThinkingBubble(speakerId);
+    else renderStage();
 
     const { contextBlock, modeInstruction, mustSwitch } = buildAutoPrompt(speakerId);
     const myName = agentName(speakerId);
@@ -3430,7 +3604,7 @@ ${roleHint}
 }`;
 
     try {
-      const res = await callGemini(sys, `${contextBlock}\n\n自律的に思考して発言してください。`, null, 1.02);
+      const res = await callGemini(sys, `${contextBlock}\n\n自律的に思考して発言してください。`, null, 1.02, ctrl.signal);
       if (myEpoch !== state.convoEpoch) return;
       const topic = String(res.topic || '').trim().slice(0, 20);
       const thought = res.thought || '今の状況をぼんやり考えている。';
@@ -3486,26 +3660,37 @@ ${roleHint}
       renderThoughts();
       setStatus('online');
       syncPushSafe();
+      if (state.apiController === ctrl) state.apiController = null;
+      setApiBusy(false);
+      state.busy = false;
       speakText(reading, speakerId, () => {
         if (myEpoch === state.convoEpoch) resetAutoTimer();
       });
     } catch (err) {
-      if (myEpoch !== state.convoEpoch) return;
+      if (myEpoch !== state.convoEpoch || isAbortError(err)) return;
       setStatus('error');
-      if (manual) showToast(`思考エラー: ${err.message}`);
+      if (manual) {
+        setBubble(formatApiErrorBubble(speakerId, err), speakerId);
+        showToast(`思考エラー: ${err.message}`);
+      }
       setMood(speakerId, 'normal');
-      resetAutoTimer();
+      const autoSec = Number(state.settings.autoInterval) || 0;
+      const cooldownSec = (autoSec > 0 && isTransientApiError(err)) ? Math.max(autoSec, 15) : null;
+      resetAutoTimer(cooldownSec);
     } finally {
       if (myEpoch === state.convoEpoch) {
+        if (state.apiController === ctrl) state.apiController = null;
+        setApiBusy(false);
         state.busy = false;
       }
     }
   }
 
-  function resetAutoTimer() {
+  function resetAutoTimer(overrideSec = null) {
     clearTimeout(state.autoTimer);
     state.autoTimer = null;
-    const secs = Number(state.settings.autoInterval) || 0;
+    const baseSecs = Number(state.settings.autoInterval) || 0;
+    const secs = (baseSecs > 0 && overrideSec && overrideSec > 0) ? overrideSec : baseSecs;
     if (secs > 0) {
       state.autoTimer = setTimeout(() => {
         state.autoTimer = null;
@@ -4018,6 +4203,12 @@ ${roleHint}
 
   function switchChatMode(newMode) {
     if (!['duo', 'toro', 'tama'].includes(newMode)) return;
+    ++state.convoEpoch;
+    abortActiveApi();
+    abortReflectApi();
+    stopSpeaking();
+    setApiBusy(false);
+    state.busy = false;
     state.settings.chatMode = newMode;
     saveSettings(state.settings);
     state.autoStreak = 0;
@@ -4078,6 +4269,10 @@ ${roleHint}
     $('chatForm').addEventListener('submit', (e) => {
       e.preventDefault();
       if (state.settings.voiceEnabled) unlockSpeechSynthesis(false);
+      if (state.apiBusy) {
+        showToast('返答を作成中です…少し待ってね', 1400);
+        return;
+      }
       const input = $('chatInput');
       const text = input.value;
       if (!text.trim()) return;
@@ -4242,7 +4437,11 @@ ${roleHint}
     $('btnClearChat').addEventListener('click', async () => {
       if (!confirm('会話履歴のみを削除しますか？（記憶と個性は残ります）')) return;
       ++state.convoEpoch;
+      abortActiveApi();
+      abortReflectApi();
       stopSpeaking();
+      setApiBusy(false);
+      state.busy = false;
       state.messages = [];
       state.syncMeta.chatClearedAt = Date.now();
       await Promise.all([
@@ -4257,9 +4456,12 @@ ${roleHint}
     $('btnResetAll').addEventListener('click', async () => {
       if (!confirm('会話履歴・トロとタマの記憶・個性・言葉・思考ログをすべてリセットしますか？（APIキーやFirebase設定は残ります）')) return;
       ++state.convoEpoch;
+      abortActiveApi();
+      abortReflectApi();
       stopSpeaking();
       clearTimeout(state.autoTimer);
       state.autoTimer = null;
+      setApiBusy(false);
       state.busy = false;
       state.messages = [];
       state.autoStreak = 0;
