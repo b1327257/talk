@@ -910,6 +910,10 @@
     font-family: inherit;
   }
 
+  .field input.secret-input {
+    -webkit-text-security: disc;
+  }
+
   .row {
     display: flex;
     gap: 8px;
@@ -1260,7 +1264,7 @@
       <div class="sec-inner">
         <div class="field">
           <label for="setGeminiKey">API Key</label>
-          <input id="setGeminiKey" type="password" autocomplete="off" placeholder="AIza...">
+          <input id="setGeminiKey" class="secret-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore="true" data-lpignore="true" placeholder="AIza...">
         </div>
         <div class="field">
           <label for="setGeminiModel">モデル</label>
@@ -1314,15 +1318,15 @@
         </div>
         <div class="field">
           <label for="setFbApiKey">Web API Key</label>
-          <input id="setFbApiKey" type="password" autocomplete="off" placeholder="AIza...">
+          <input id="setFbApiKey" class="secret-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore="true" data-lpignore="true" placeholder="AIza...">
         </div>
         <div class="field">
           <label for="setFbEmail">メールアドレス</label>
-          <input id="setFbEmail" type="email" autocomplete="username">
+          <input id="setFbEmail" type="email" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
         </div>
         <div class="field">
           <label for="setFbPassword">パスワード</label>
-          <input id="setFbPassword" type="password" autocomplete="current-password">
+          <input id="setFbPassword" class="secret-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore="true" data-lpignore="true">
         </div>
         <div class="field">
           <label for="setFbAppSlug">保存先パス（アプリID）</label>
@@ -1366,6 +1370,7 @@
   const DB_NAME = 'ClayNaviDB';
   const DB_VER = 1;
   const SETTINGS_KEY = 'toro_navi_settings_v4';
+  const SETTINGS_IDB_KEY = 'app_settings_v4';
   const LEGACY_SETTINGS_KEYS = ['toro_navi_settings_v3', 'toro_navi_settings_v2', 'toro_navi_settings_v1', 'clay_navi_settings_v1'];
   const AUTH_KEY = 'clay_navi_fb_auth_v1';
 
@@ -1440,6 +1445,34 @@
     };
   }
 
+  function makeSyncMeta() {
+    return {
+      resetAt: 0,
+      chatClearedAt: 0,
+      thoughtsClearedAt: { toro: 0, tama: 0 },
+      deleted: {}
+    };
+  }
+
+  function normalizeSyncMeta(raw) {
+    const base = makeSyncMeta();
+    if (!raw || typeof raw !== 'object') return base;
+    base.resetAt = Number(raw.resetAt) || 0;
+    base.chatClearedAt = Math.max(base.resetAt, Number(raw.chatClearedAt) || 0);
+    const tc = (raw.thoughtsClearedAt && typeof raw.thoughtsClearedAt === 'object') ? raw.thoughtsClearedAt : {};
+    base.thoughtsClearedAt = {
+      toro: Math.max(base.resetAt, Number(tc.toro) || 0),
+      tama: Math.max(base.resetAt, Number(tc.tama) || 0)
+    };
+    const del = (raw.deleted && typeof raw.deleted === 'object') ? raw.deleted : {};
+    for (const [k, arr] of Object.entries(del)) {
+      if (Array.isArray(arr) && arr.length) {
+        base.deleted[k] = [...new Set(arr.map((x) => String(x)))].slice(-300);
+      }
+    }
+    return base;
+  }
+
   let state = {
     settings: { ...DEFAULT_SETTINGS },
     messages: [],
@@ -1447,10 +1480,17 @@
       toro: makeAgentState(),
       tama: makeAgentState()
     },
+    syncMeta: makeSyncMeta(),
     activeSpeaker: 'toro',
     lastSpeaker: 'tama',
     speakingAgent: null,
     busy: false,
+    convoEpoch: 0,
+    lastSentText: '',
+    lastSentAt: 0,
+    speechUnlocked: false,
+    speakCancelCb: null,
+    speakDelayTimer: null,
     inputFocused: false,
     liveMode: false,
     listening: false,
@@ -1582,6 +1622,21 @@
         tx.onerror = () => reject(tx.error);
       });
     } catch {}
+  }
+
+  function saveSettings(settingsObj) {
+    const copy = { ...settingsObj };
+    saveLocal(SETTINGS_KEY, copy);
+    idbSet(SETTINGS_IDB_KEY, copy, false);
+  }
+
+  async function recordDeleted(key, ids) {
+    const clean = (ids || []).map((x) => String(x)).filter(Boolean);
+    if (!clean.length) return;
+    if (!state.syncMeta || typeof state.syncMeta !== 'object') state.syncMeta = makeSyncMeta();
+    const cur = Array.isArray(state.syncMeta.deleted[key]) ? state.syncMeta.deleted[key] : [];
+    state.syncMeta.deleted[key] = [...new Set([...cur, ...clean])].slice(-300);
+    await idbSet('sync_meta', state.syncMeta);
   }
 
   function idbKey(agentId, field) {
@@ -1847,14 +1902,20 @@
       del.textContent = '削除';
       del.onclick = async () => {
         if (tab === 'events') {
+          const k = idbKey(charId, 'memories');
           ag.memories = ag.memories.filter((x) => x.id !== mem.id);
-          await idbSet(idbKey(charId, 'memories'), ag.memories);
+          await recordDeleted(k, [mem.id]);
+          await idbSet(k, ag.memories);
         } else if (tab === 'traits') {
+          const k = idbKey(charId, 'traits');
           ag.traits = ag.traits.filter((x) => x.id !== mem.id);
-          await idbSet(idbKey(charId, 'traits'), ag.traits);
+          await recordDeleted(k, [mem.id]);
+          await idbSet(k, ag.traits);
         } else {
+          const k = idbKey(charId, 'lexicon');
           ag.lexicon = ag.lexicon.filter((x) => x.id !== mem.id);
-          await idbSet(idbKey(charId, 'lexicon'), ag.lexicon);
+          await recordDeleted(k, [mem.id]);
+          await idbSet(k, ag.lexicon);
         }
         renderMemories();
         syncPushSafe();
@@ -2105,17 +2166,29 @@
     if (commitBtn) commitBtn.disabled = !state.recording;
   }
 
-  function unlockSpeechSynthesis() {
+  function unlockSpeechSynthesis(force = false) {
     if (!('speechSynthesis' in window)) return;
+    if (state.speaking) return;
+    if (state.speechUnlocked && !force) return;
     try {
-      const u = new SpeechSynthesisUtterance('');
+      const synth = window.speechSynthesis;
+      if (synth.paused) { try { synth.resume(); } catch {} }
+      const u = new SpeechSynthesisUtterance(' ');
+      u.lang = 'ja-JP';
       u.volume = 0;
-      window.speechSynthesis.speak(u);
+      u.rate = 2;
+      u.onend = () => { state.speechUnlocked = true; };
+      u.onerror = () => { state.speechUnlocked = true; };
+      synth.speak(u);
+      state.speechUnlocked = true;
     } catch {}
   }
 
   function stopSpeaking() {
     clearTimeout(state.speakFallbackTimer);
+    clearTimeout(state.speakDelayTimer);
+    state.speakFallbackTimer = null;
+    state.speakDelayTimer = null;
     state.speaking = false;
     state.speakingAgent = null;
     updateNaviMotionClasses();
@@ -2126,10 +2199,20 @@
         }
       } catch {}
     }
+    const cb = state.speakCancelCb;
+    state.speakCancelCb = null;
+    if (cb) cb();
   }
 
   function speakText(text, speakerId = 'toro', onDone = null) {
     clearTimeout(state.speakFallbackTimer);
+    clearTimeout(state.speakDelayTimer);
+    state.speakFallbackTimer = null;
+    state.speakDelayTimer = null;
+    const prevCb = state.speakCancelCb;
+    state.speakCancelCb = null;
+    if (prevCb) prevCb();
+
     if (!state.settings.voiceEnabled || !text || !('speechSynthesis' in window)) {
       state.speaking = false;
       state.speakingAgent = null;
@@ -2139,7 +2222,8 @@
     }
     try {
       const synth = window.speechSynthesis;
-      if (synth.speaking || synth.pending) synth.cancel();
+      const hadActive = !!(synth.speaking || synth.pending);
+      if (hadActive) synth.cancel();
       if (synth.paused) { try { synth.resume(); } catch {} }
 
       const clean = String(text).trim()
@@ -2166,25 +2250,46 @@
         if (finished) return;
         finished = true;
         clearTimeout(state.speakFallbackTimer);
+        clearTimeout(state.speakDelayTimer);
+        state.speakFallbackTimer = null;
+        state.speakDelayTimer = null;
+        if (state.speakCancelCb === finish) state.speakCancelCb = null;
         state.speaking = false;
         state.speakingAgent = null;
         updateNaviMotionClasses();
         if (onDone) onDone();
       };
 
+      state.speakCancelCb = finish;
       uttr.onend = finish;
       uttr.onerror = finish;
       state.speaking = true;
       state.speakingAgent = speakerId;
+      state.speechUnlocked = true;
       updateNaviMotionClasses();
       if (state.liveMode) setLiveStatus(`${agentName(speakerId)}が話し中…`);
-      synth.speak(uttr);
 
-      const estMs = Math.max(2400, Math.min(18000, Math.round((clean.length * 185) / (uttr.rate || 1)) + 1600));
-      state.speakFallbackTimer = setTimeout(() => {
-        if (!synth.speaking) finish();
-        else state.speakFallbackTimer = setTimeout(finish, 3500);
-      }, estMs);
+      const startSpeak = () => {
+        if (finished) return;
+        try {
+          if (synth.paused) synth.resume();
+          synth.speak(uttr);
+        } catch {
+          finish();
+          return;
+        }
+        const estMs = Math.max(2400, Math.min(18000, Math.round((clean.length * 185) / (uttr.rate || 1)) + 1600));
+        state.speakFallbackTimer = setTimeout(() => {
+          if (!synth.speaking) finish();
+          else state.speakFallbackTimer = setTimeout(finish, 3500);
+        }, estMs);
+      };
+
+      if (hadActive) {
+        state.speakDelayTimer = setTimeout(startSpeak, 40);
+      } else {
+        startSpeak();
+      }
     } catch {
       state.speaking = false;
       state.speakingAgent = null;
@@ -2824,10 +2929,16 @@
       if (Array.isArray(res.remove_traits) && res.remove_traits.length) {
         const rmList = res.remove_traits.map((x) => String(x || '').trim()).filter(Boolean);
         if (rmList.length) {
-          const beforeTr = ag.traits.length;
-          ag.traits = ag.traits.filter((t) => !rmList.some((rm) => t.text === rm || t.text.includes(rm)));
-          if (ag.traits.length !== beforeTr) {
-            await idbSet(idbKey(agentId, 'traits'), ag.traits);
+          const removedTrIds = [];
+          ag.traits = ag.traits.filter((t) => {
+            const hit = rmList.some((rm) => t.text === rm || t.text.includes(rm));
+            if (hit) removedTrIds.push(t.id);
+            return !hit;
+          });
+          if (removedTrIds.length) {
+            const trKey = idbKey(agentId, 'traits');
+            await recordDeleted(trKey, removedTrIds);
+            await idbSet(trKey, ag.traits);
             renderMemories();
           }
         }
@@ -2836,6 +2947,7 @@
       await addLexicon(agentId, res.new_lexicon);
 
       let memChanged = false;
+      const removedMemIds = [];
       if (Array.isArray(res.merge_memories) && res.merge_memories.length) {
         for (const mg of res.merge_memories) {
           if (!mg || typeof mg !== 'object') continue;
@@ -2848,6 +2960,7 @@
           const maxTs = Math.max(...matched.map((m) => Number(m.ts) || Date.now()));
           const maxImp = Math.max(...matched.map((m) => Number(m.importance) || 3));
           const imp = Math.max(1, Math.min(5, Number(mg.importance) || maxImp));
+          for (const m of matched) removedMemIds.push(m.id);
           ag.memories = ag.memories.filter((m) => !idSet.has(String(m.id)));
           if (!ag.memories.some((m) => m.text === mergedText)) {
             ag.memories.push(normalizeMemory({
@@ -2863,9 +2976,18 @@
 
       if (Array.isArray(res.fade_ids) && res.fade_ids.length) {
         const fadeSet = new Set(res.fade_ids.map((x) => String(x)));
-        const before = ag.memories.length;
-        ag.memories = ag.memories.filter((m) => !fadeSet.has(String(m.id)));
-        if (ag.memories.length !== before) memChanged = true;
+        ag.memories = ag.memories.filter((m) => {
+          if (fadeSet.has(String(m.id))) {
+            removedMemIds.push(m.id);
+            memChanged = true;
+            return false;
+          }
+          return true;
+        });
+      }
+
+      if (removedMemIds.length) {
+        await recordDeleted(idbKey(agentId, 'memories'), removedMemIds);
       }
 
       if (memChanged) {
@@ -2903,8 +3025,8 @@
     }
   }
 
-  // --- Single Agent Reply Helper ---
-  async function generateAgentReply(agentId, userText, isFollowUp = false, firstSpeakerId = null, firstReply = '') {
+  // --- Single Agent Reply Helper (Fetch + Commit split for prefetch & clean interruption) ---
+  async function fetchAgentReply(agentId, userText, isFollowUp = false, firstSpeakerId = null, firstReply = '') {
     const myName = agentName(agentId);
     const otherName = agentName(partnerId(agentId));
     const mode = getMode();
@@ -2946,33 +3068,57 @@ ${duoContext}
     const reading = String(res.reading || '').trim() || reply;
     const mood = (res.mood && res.mood !== 'thinking' && MOODS[res.mood]) ? res.mood : 'normal';
     const thought = String(res.thought || '').trim();
+    return {
+      reply,
+      reading,
+      mood,
+      thought,
+      isFollowUp,
+      new_memories: res.new_memories,
+      picked_words: res.picked_words
+    };
+  }
 
+  async function commitAgentReply(agentId, res) {
     const ag = state.agents[agentId];
     ag.turnsSinceReflect += 1;
     saveReflectCounters(agentId);
 
-    if (thought) {
-      ag.thoughts.push({ id: Date.now() + Math.random(), topic: isFollowUp ? '掛け合い' : '会話', thought, utterance: reply, mood, ts: Date.now() });
+    if (res.thought) {
+      ag.thoughts.push({
+        id: Date.now() + Math.random(),
+        topic: res.isFollowUp ? '掛け合い' : '会話',
+        thought: res.thought,
+        utterance: res.reply,
+        mood: res.mood,
+        ts: Date.now()
+      });
       if (ag.thoughts.length > 60) ag.thoughts = ag.thoughts.slice(-60);
       await idbSet(idbKey(agentId, 'thoughts'), ag.thoughts);
     }
 
-    state.messages.push({ id: Date.now() + Math.random(), role: 'navi', speaker: agentId, mood, text: reply, ts: Date.now() });
+    state.messages.push({
+      id: Date.now() + Math.random(),
+      role: 'navi',
+      speaker: agentId,
+      mood: res.mood,
+      text: res.reply,
+      ts: Date.now()
+    });
     if (state.messages.length > 200) state.messages = state.messages.slice(-200);
     await idbSet('messages', state.messages);
     await addMemories(agentId, res.new_memories);
     await addLexicon(agentId, res.picked_words);
 
     state.lastSpeaker = agentId;
-    setMood(agentId, mood);
-    setBubble(reply, agentId);
+    setMood(agentId, res.mood);
+    setBubble(res.reply, agentId);
     renderChat();
     renderThoughts();
 
     if (shouldAutoReflect(agentId) && !ag.reflecting) {
       reflectAndConsolidate(agentId, false);
     }
-    return { reply, reading, mood };
   }
 
   function pickFirstSpeakerForUser(text) {
@@ -2990,49 +3136,80 @@ ${duoContext}
 
   async function sendMessage(text) {
     const trimmed = text.trim();
-    if (!trimmed || state.busy) return;
+    if (!trimmed) return;
+    const now = Date.now();
+    if (trimmed === state.lastSentText && now - state.lastSentAt < 650) return;
+    state.lastSentText = trimmed;
+    state.lastSentAt = now;
+
+    // Interrupt any ongoing speech, follow-up, or autonomous banter immediately
+    const myEpoch = ++state.convoEpoch;
     clearTimeout(state.autoTimer);
     state.autoTimer = null;
+    stopSpeaking();
     state.busy = true;
-    $('btnSend').disabled = true;
     setStatus('thinking');
 
     state.autoStreak = 0;
     state.topicTurns = 0;
-    state.messages.push({ id: Date.now(), role: 'user', text: trimmed, ts: Date.now() });
+    state.messages.push({ id: now + Math.random(), role: 'user', text: trimmed, ts: now });
     if (state.messages.length > 200) state.messages = state.messages.slice(-200);
     await idbSet('messages', state.messages);
     renderChat();
 
     const mode = getMode();
     const firstId = pickFirstSpeakerForUser(trimmed);
+    const secondId = partnerId(firstId);
     setMood(firstId, 'thinking');
+    if (mode === 'duo' && state.agents[secondId].mood === 'thinking') {
+      setMood(secondId, 'normal');
+    }
     state.activeSpeaker = firstId;
     renderStage();
 
     try {
-      const r1 = await generateAgentReply(firstId, trimmed, false);
+      const r1 = await fetchAgentReply(firstId, trimmed, false);
+      if (myEpoch !== state.convoEpoch) return;
+
+      await commitAgentReply(firstId, r1);
       setStatus('online');
       syncPushSafe();
-      await speakAsync(r1.reading, firstId);
 
-      // Plan A: In duo mode, the second character chimes in right after
+      // Start 1st character speech and prefetch 2nd character reply in parallel
+      const speak1Promise = speakAsync(r1.reading, firstId);
+      let prefetch2Promise = null;
       if (mode === 'duo' && getMode() === 'duo') {
-        const secondId = partnerId(firstId);
-        setStatus('thinking');
         setMood(secondId, 'thinking');
+        prefetch2Promise = fetchAgentReply(secondId, trimmed, true, firstId, r1.reply)
+          .catch((err) => ({ _error: err }));
+      }
+
+      await speak1Promise;
+      if (myEpoch !== state.convoEpoch) return;
+
+      if (prefetch2Promise && getMode() === 'duo') {
+        setStatus('thinking');
         state.activeSpeaker = secondId;
         renderStage();
         if (state.liveMode) setLiveStatus(`${agentName(secondId)}が考え中…`);
-        const r2 = await generateAgentReply(secondId, trimmed, true, firstId, r1.reply);
-        setStatus('online');
-        syncPushSafe();
-        await speakAsync(r2.reading, secondId);
+        const r2 = await prefetch2Promise;
+        if (myEpoch !== state.convoEpoch || getMode() !== 'duo') return;
+        if (r2 && !r2._error) {
+          await commitAgentReply(secondId, r2);
+          setStatus('online');
+          syncPushSafe();
+          await speakAsync(r2.reading, secondId);
+        } else {
+          setMood(secondId, 'normal');
+          setStatus('online');
+        }
       }
 
+      if (myEpoch !== state.convoEpoch) return;
       if (state.liveMode) resumeVadListening(950);
       else resetAutoTimer();
     } catch (err) {
+      if (myEpoch !== state.convoEpoch) return;
       setStatus('error');
       setMood(firstId, 'surprised');
       if (err.message === 'NO_KEY') {
@@ -3046,15 +3223,17 @@ ${duoContext}
       }
       if (state.liveMode && !state.speaking) resumeVadListening(600);
     } finally {
-      state.busy = false;
-      $('btnSend').disabled = false;
+      if (myEpoch === state.convoEpoch) {
+        state.busy = false;
+        if (state.agents.toro.mood === 'thinking') setMood('toro', 'normal');
+        if (state.agents.tama.mood === 'thinking') setMood('tama', 'normal');
+      }
     }
   }
 
   async function sendAudioMessage(base64Audio, mimeType) {
     if (state.busy) return;
     state.busy = true;
-    $('btnSend').disabled = true;
     setStatus('thinking');
     if (state.liveMode) setLiveStatus('聞き取りを文字起こし中…');
 
@@ -3075,7 +3254,6 @@ ${duoContext}
       transcript = String(sttRes.transcript || '').trim();
     } catch (err) {
       state.busy = false;
-      $('btnSend').disabled = false;
       setStatus('error');
       const sp = getMode() === 'tama' ? 'tama' : 'toro';
       setMood(sp, 'surprised');
@@ -3087,7 +3265,6 @@ ${duoContext}
     }
 
     state.busy = false;
-    $('btnSend').disabled = false;
 
     if (!transcript) {
       setStatus('online');
@@ -3192,7 +3369,7 @@ ${duoContext}
   }
 
   async function thinkAutonomously(manual = false) {
-    if (state.busy) return;
+    if (!manual && state.busy) return;
     const mode = getMode();
     const speakerId = mode === 'duo'
       ? (state.lastSpeaker === 'toro' ? 'tama' : 'toro')
@@ -3214,6 +3391,11 @@ ${duoContext}
       return;
     }
 
+    if (manual) {
+      ++state.convoEpoch;
+      stopSpeaking();
+    }
+    const myEpoch = state.convoEpoch;
     clearTimeout(state.autoTimer);
     state.autoTimer = null;
     state.busy = true;
@@ -3249,6 +3431,7 @@ ${roleHint}
 
     try {
       const res = await callGemini(sys, `${contextBlock}\n\n自律的に思考して発言してください。`, null, 1.02);
+      if (myEpoch !== state.convoEpoch) return;
       const topic = String(res.topic || '').trim().slice(0, 20);
       const thought = res.thought || '今の状況をぼんやり考えている。';
       const fallbackUttr = speakerId === 'tama'
@@ -3304,15 +3487,18 @@ ${roleHint}
       setStatus('online');
       syncPushSafe();
       speakText(reading, speakerId, () => {
-        resetAutoTimer();
+        if (myEpoch === state.convoEpoch) resetAutoTimer();
       });
     } catch (err) {
+      if (myEpoch !== state.convoEpoch) return;
       setStatus('error');
       if (manual) showToast(`思考エラー: ${err.message}`);
       setMood(speakerId, 'normal');
       resetAutoTimer();
     } finally {
-      state.busy = false;
+      if (myEpoch === state.convoEpoch) {
+        state.busy = false;
+      }
     }
   }
 
@@ -3438,9 +3624,38 @@ ${roleHint}
     if (!res.ok) throw new Error(`PATCH ${docPath} HTTP ${res.status}`);
   }
 
-  function mergeById(localArr, remoteArr, limit) {
+  function mergeSyncMeta(localMeta, remoteMeta) {
+    const l = normalizeSyncMeta(localMeta);
+    const r = normalizeSyncMeta(remoteMeta);
+    const effResetAt = Math.max(l.resetAt, r.resetAt);
+    const merged = makeSyncMeta();
+    merged.resetAt = effResetAt;
+    merged.chatClearedAt = Math.max(effResetAt, l.chatClearedAt, r.chatClearedAt);
+    merged.thoughtsClearedAt = {
+      toro: Math.max(effResetAt, l.thoughtsClearedAt.toro, r.thoughtsClearedAt.toro),
+      tama: Math.max(effResetAt, l.thoughtsClearedAt.tama, r.thoughtsClearedAt.tama)
+    };
+    if (r.resetAt > l.resetAt) {
+      merged.deleted = JSON.parse(JSON.stringify(r.deleted || {}));
+    } else if (l.resetAt > r.resetAt) {
+      merged.deleted = JSON.parse(JSON.stringify(l.deleted || {}));
+    } else {
+      const keys = new Set([...Object.keys(l.deleted || {}), ...Object.keys(r.deleted || {})]);
+      for (const k of keys) {
+        const combined = [...new Set([...(r.deleted[k] || []), ...(l.deleted[k] || [])])].slice(-300);
+        if (combined.length) merged.deleted[k] = combined;
+      }
+    }
+    return merged;
+  }
+
+  function mergeById(localArr, remoteArr, limit, minTs = 0, deletedIds = []) {
+    const delSet = new Set((deletedIds || []).map(String));
     const map = new Map();
     for (const item of [...(remoteArr || []), ...(localArr || [])]) {
+      if (!item) continue;
+      if (delSet.has(String(item.id))) continue;
+      if (minTs > 0 && (Number(item.ts) || 0) <= minTs) continue;
       map.set(item.id, item);
     }
     return [...map.values()].sort((a, b) => (a.ts || 0) - (b.ts || 0)).slice(-limit);
@@ -3451,10 +3666,12 @@ ${roleHint}
     try {
       const auth = await fbEnsureAuth();
       const [
+        rMeta,
         rMsg,
         rMem, rTr, rLex, rTh, rAv,
         tMem, tTr, tLex, tTh, tAv
       ] = await Promise.all([
+        fbGetDoc(auth, 'data/sync_meta'),
         fbGetDoc(auth, 'data/messages'),
         fbGetDoc(auth, 'data/memories'),
         fbGetDoc(auth, 'data/traits'),
@@ -3468,21 +3685,67 @@ ${roleHint}
         fbGetDoc(auth, 'data/tama_avatars')
       ]);
 
-      if (rMsg) {
-        state.messages = mergeById(state.messages, rMsg, 200);
-        await idbSet('messages', state.messages, false);
+      const prevMeta = normalizeSyncMeta(state.syncMeta);
+      const remoteMeta = normalizeSyncMeta(rMeta);
+      const effMeta = mergeSyncMeta(prevMeta, remoteMeta);
+      const remoteResetNewer = remoteMeta.resetAt > prevMeta.resetAt;
+      const localResetNewer = prevMeta.resetAt > remoteMeta.resetAt;
+      const localHasNewerDeletions = JSON.stringify(effMeta) !== JSON.stringify(remoteMeta);
+
+      state.syncMeta = effMeta;
+      await idbSet('sync_meta', state.syncMeta, localHasNewerDeletions);
+
+      // If remote performed a full reset more recently, discard stale local items before merge
+      if (remoteResetNewer) {
+        state.messages = state.messages.filter((x) => (Number(x.ts) || 0) > effMeta.resetAt);
+        for (const id of ['toro', 'tama']) {
+          const ag = state.agents[id];
+          ag.memories = ag.memories.filter((x) => (Number(x.ts) || 0) > effMeta.resetAt);
+          ag.traits = ag.traits.filter((x) => (Number(x.ts) || 0) > effMeta.resetAt);
+          ag.lexicon = ag.lexicon.filter((x) => (Number(x.ts) || 0) > effMeta.resetAt);
+          ag.thoughts = ag.thoughts.filter((x) => (Number(x.ts) || 0) > effMeta.resetAt);
+        }
       }
+
+      const msgMinTs = Math.max(effMeta.resetAt, effMeta.chatClearedAt);
+      if (rMsg !== null || msgMinTs > 0 || (effMeta.deleted.messages && effMeta.deleted.messages.length)) {
+        state.messages = mergeById(state.messages, rMsg || [], 200, msgMinTs, effMeta.deleted.messages);
+        await idbSet('messages', state.messages, localResetNewer);
+      }
+
       const pairs = [
         ['toro', rMem, rTr, rLex, rTh, rAv],
         ['tama', tMem, tTr, tLex, tTh, tAv]
       ];
       for (const [id, m, tr, lx, th, av] of pairs) {
         const ag = state.agents[id];
-        if (m) { ag.memories = mergeById(ag.memories, m, 100).map(normalizeMemory); await idbSet(idbKey(id, 'memories'), ag.memories, false); }
-        if (tr) { ag.traits = mergeById(ag.traits, tr, 20); await idbSet(idbKey(id, 'traits'), ag.traits, false); }
-        if (lx) { ag.lexicon = mergeById(ag.lexicon, lx, 20); await idbSet(idbKey(id, 'lexicon'), ag.lexicon, false); }
-        if (th) { ag.thoughts = mergeById(ag.thoughts, th, 60); await idbSet(idbKey(id, 'thoughts'), ag.thoughts, false); }
-        if (av) { ag.avatars = { ...av, ...ag.avatars }; await idbSet(idbKey(id, 'avatars'), ag.avatars, false); }
+        const kMem = idbKey(id, 'memories');
+        const kTr = idbKey(id, 'traits');
+        const kLex = idbKey(id, 'lexicon');
+        const kTh = idbKey(id, 'thoughts');
+        const kAv = idbKey(id, 'avatars');
+        const thMinTs = Math.max(effMeta.resetAt, (effMeta.thoughtsClearedAt && effMeta.thoughtsClearedAt[id]) || 0);
+
+        if (m !== null || effMeta.resetAt > 0 || (effMeta.deleted[kMem] && effMeta.deleted[kMem].length)) {
+          ag.memories = mergeById(ag.memories, m || [], 100, effMeta.resetAt, effMeta.deleted[kMem]).map(normalizeMemory);
+          await idbSet(kMem, ag.memories, localResetNewer);
+        }
+        if (tr !== null || effMeta.resetAt > 0 || (effMeta.deleted[kTr] && effMeta.deleted[kTr].length)) {
+          ag.traits = mergeById(ag.traits, tr || [], 20, effMeta.resetAt, effMeta.deleted[kTr]);
+          await idbSet(kTr, ag.traits, localResetNewer);
+        }
+        if (lx !== null || effMeta.resetAt > 0 || (effMeta.deleted[kLex] && effMeta.deleted[kLex].length)) {
+          ag.lexicon = mergeById(ag.lexicon, lx || [], 20, effMeta.resetAt, effMeta.deleted[kLex]);
+          await idbSet(kLex, ag.lexicon, localResetNewer);
+        }
+        if (th !== null || thMinTs > 0 || (effMeta.deleted[kTh] && effMeta.deleted[kTh].length)) {
+          ag.thoughts = mergeById(ag.thoughts, th || [], 60, thMinTs, effMeta.deleted[kTh]);
+          await idbSet(kTh, ag.thoughts, localResetNewer);
+        }
+        if (av) {
+          ag.avatars = { ...av, ...ag.avatars };
+          await idbSet(kAv, ag.avatars, false);
+        }
       }
 
       renderChat();
@@ -3490,6 +3753,10 @@ ${roleHint}
       renderThoughts();
       renderStage();
       state.lastSyncAt = Date.now();
+
+      if (localResetNewer || localHasNewerDeletions) {
+        syncPushSafe();
+      }
       if (!silent) showToast('同期しました');
     } catch (err) {
       showToast(`同期エラー: ${err.message}`);
@@ -3497,6 +3764,7 @@ ${roleHint}
   }
 
   const ALL_SYNC_KEYS = [
+    'sync_meta',
     'messages',
     'memories', 'traits', 'lexicon', 'thoughts', 'avatars',
     'tama_memories', 'tama_traits', 'tama_lexicon', 'tama_thoughts', 'tama_avatars'
@@ -3504,6 +3772,7 @@ ${roleHint}
 
   async function buildSyncPayload(key) {
     switch (key) {
+      case 'sync_meta': return normalizeSyncMeta(state.syncMeta);
       case 'messages': return state.messages.slice(-200);
       case 'memories': return state.agents.toro.memories.slice(-100);
       case 'traits': return state.agents.toro.traits.slice(-20);
@@ -3560,6 +3829,7 @@ ${roleHint}
       app: APP_SLUG,
       version: 2,
       exportedAt: new Date().toISOString(),
+      syncMeta: normalizeSyncMeta(state.syncMeta),
       messages: state.messages,
       memories: state.agents.toro.memories,
       traits: state.agents.toro.traits,
@@ -3614,7 +3884,9 @@ ${roleHint}
         if (data.tama.avatars && typeof data.tama.avatars === 'object') state.agents.tama.avatars = data.tama.avatars;
       }
 
+      state.syncMeta = data.syncMeta ? normalizeSyncMeta(data.syncMeta) : makeSyncMeta();
       await Promise.all([
+        idbSet('sync_meta', state.syncMeta),
         idbSet('messages', state.messages),
         idbSet('memories', state.agents.toro.memories),
         idbSet('traits', state.agents.toro.traits),
@@ -3633,7 +3905,7 @@ ${roleHint}
       renderAvatarGrid();
       renderStage();
       showToast('バックアップを復元しました');
-      syncPushSafe();
+      if (isFbConfigured()) syncPush(true, true);
     } catch {
       showToast('JSONの読み込みに失敗しました');
     }
@@ -3682,6 +3954,31 @@ ${roleHint}
   }
 
   function applySettingsFromForm() {
+    const prev = state.settings || DEFAULT_SETTINGS;
+    let nextGeminiKey = cleanInput($('setGeminiKey').value);
+    let nextFbProject = cleanInput($('setFbProject').value);
+    let nextFbApiKey = cleanInput($('setFbApiKey').value);
+    let nextFbEmail = cleanInput($('setFbEmail').value);
+    let nextFbPassword = cleanInput($('setFbPassword').value);
+
+    const clearedLabels = [];
+    if (prev.geminiKey && !nextGeminiKey) clearedLabels.push('Gemini API Key');
+    if (prev.fbProject && !nextFbProject) clearedLabels.push('Firebase Project ID');
+    if (prev.fbApiKey && !nextFbApiKey) clearedLabels.push('Firebase Web API Key');
+    if (prev.fbEmail && !nextFbEmail) clearedLabels.push('Firebase メールアドレス');
+    if (prev.fbPassword && !nextFbPassword) clearedLabels.push('Firebase パスワード');
+
+    if (clearedLabels.length) {
+      const ok = confirm(`登録済みの項目が空欄になっています（${clearedLabels.join(' / ')}）。\nこのまま消去しますか？\n※キャンセルすると登録済みの値を維持します。`);
+      if (!ok) {
+        if (prev.geminiKey && !nextGeminiKey) { nextGeminiKey = prev.geminiKey; $('setGeminiKey').value = nextGeminiKey; }
+        if (prev.fbProject && !nextFbProject) { nextFbProject = prev.fbProject; $('setFbProject').value = nextFbProject; }
+        if (prev.fbApiKey && !nextFbApiKey) { nextFbApiKey = prev.fbApiKey; $('setFbApiKey').value = nextFbApiKey; }
+        if (prev.fbEmail && !nextFbEmail) { nextFbEmail = prev.fbEmail; $('setFbEmail').value = nextFbEmail; }
+        if (prev.fbPassword && !nextFbPassword) { nextFbPassword = prev.fbPassword; $('setFbPassword').value = nextFbPassword; }
+      }
+    }
+
     state.settings = {
       chatMode: $('setChatMode').value || 'duo',
       naviName: $('setNaviName').value.trim() || 'トロ',
@@ -3690,12 +3987,12 @@ ${roleHint}
       tamaPersona: $('setTamaPersona').value.trim() || DEFAULT_SETTINGS.tamaPersona,
       autoInterval: Number($('setAutoInterval').value) || 0,
       theme: $('setTheme').value,
-      geminiKey: cleanInput($('setGeminiKey').value),
+      geminiKey: nextGeminiKey,
       geminiModel: cleanInput($('setGeminiModel').value) || 'gemini-3.5-flash-lite',
-      fbProject: cleanInput($('setFbProject').value),
-      fbApiKey: cleanInput($('setFbApiKey').value),
-      fbEmail: cleanInput($('setFbEmail').value),
-      fbPassword: cleanInput($('setFbPassword').value),
+      fbProject: nextFbProject,
+      fbApiKey: nextFbApiKey,
+      fbEmail: nextFbEmail,
+      fbPassword: nextFbPassword,
       fbAppSlug: cleanInput($('setFbAppSlug').value).replace(/[^a-zA-Z0-9_-]/g, '') || APP_SLUG,
       voiceEnabled: $('setVoiceEnabled').value === 'true',
       voiceAutoSend: $('setVoiceAutoSend').value === 'true',
@@ -3706,7 +4003,7 @@ ${roleHint}
       tamaVoicePitch: Number($('setTamaVoicePitch').value) || 0.95,
       tamaVoiceRate: Number($('setTamaVoiceRate').value) || 1.0
     };
-    saveLocal(SETTINGS_KEY, state.settings);
+    saveSettings(state.settings);
     applyTheme();
     renderStage();
     renderChat();
@@ -3722,7 +4019,7 @@ ${roleHint}
   function switchChatMode(newMode) {
     if (!['duo', 'toro', 'tama'].includes(newMode)) return;
     state.settings.chatMode = newMode;
-    saveLocal(SETTINGS_KEY, state.settings);
+    saveSettings(state.settings);
     state.autoStreak = 0;
     state.topicTurns = 0;
     renderStage();
@@ -3763,12 +4060,24 @@ ${roleHint}
   }
 
   function bindEvents() {
+    // Auto-unlock Web Speech API on the very first user gesture (fixes iPadOS/iOS silent playback)
+    const primeAudioOnce = () => {
+      if (state.settings.voiceEnabled && !state.speechUnlocked && !state.speaking) {
+        unlockSpeechSynthesis(false);
+      }
+    };
+    document.addEventListener('touchstart', primeAudioOnce, { passive: true, capture: true });
+    document.addEventListener('pointerdown', primeAudioOnce, { passive: true, capture: true });
+    document.addEventListener('keydown', primeAudioOnce, { passive: true, capture: true });
+
     $('btnSend').addEventListener('pointerdown', (e) => {
       e.preventDefault();
+      if (state.settings.voiceEnabled) unlockSpeechSynthesis(false);
     });
 
     $('chatForm').addEventListener('submit', (e) => {
       e.preventDefault();
+      if (state.settings.voiceEnabled) unlockSpeechSynthesis(false);
       const input = $('chatInput');
       const text = input.value;
       if (!text.trim()) return;
@@ -3793,7 +4102,7 @@ ${roleHint}
 
     $('btnVoiceToggle').addEventListener('click', () => {
       state.settings.voiceEnabled = !state.settings.voiceEnabled;
-      saveLocal(SETTINGS_KEY, state.settings);
+      saveSettings(state.settings);
       updateVoiceToggleUI();
       if (!state.settings.voiceEnabled) {
         stopSpeaking();
@@ -3838,8 +4147,12 @@ ${roleHint}
       state.settings = prev;
     });
 
-    $('btnThink').addEventListener('click', () => thinkAutonomously(true));
+    $('btnThink').addEventListener('click', () => {
+      if (state.settings.voiceEnabled) unlockSpeechSynthesis(false);
+      thinkAutonomously(true);
+    });
     $('btnThinkFromDlg').addEventListener('click', () => {
+      if (state.settings.voiceEnabled) unlockSpeechSynthesis(false);
       $('dlgThoughts').close();
       thinkAutonomously(true);
     });
@@ -3917,15 +4230,25 @@ ${roleHint}
     $('btnClearThoughts').addEventListener('click', async () => {
       const charId = state.thoughtChar || 'toro';
       state.agents[charId].thoughts = [];
-      await idbSet(idbKey(charId, 'thoughts'), []);
+      state.syncMeta.thoughtsClearedAt[charId] = Date.now();
+      await Promise.all([
+        idbSet('sync_meta', state.syncMeta),
+        idbSet(idbKey(charId, 'thoughts'), [])
+      ]);
       renderThoughts();
       syncPushSafe();
     });
 
     $('btnClearChat').addEventListener('click', async () => {
       if (!confirm('会話履歴のみを削除しますか？（記憶と個性は残ります）')) return;
+      ++state.convoEpoch;
+      stopSpeaking();
       state.messages = [];
-      await idbSet('messages', []);
+      state.syncMeta.chatClearedAt = Date.now();
+      await Promise.all([
+        idbSet('sync_meta', state.syncMeta),
+        idbSet('messages', [])
+      ]);
       renderChat();
       showToast('会話履歴を削除しました');
       syncPushSafe();
@@ -3933,14 +4256,23 @@ ${roleHint}
 
     $('btnResetAll').addEventListener('click', async () => {
       if (!confirm('会話履歴・トロとタマの記憶・個性・言葉・思考ログをすべてリセットしますか？（APIキーやFirebase設定は残ります）')) return;
+      ++state.convoEpoch;
       stopSpeaking();
       clearTimeout(state.autoTimer);
       state.autoTimer = null;
+      state.busy = false;
       state.messages = [];
       state.autoStreak = 0;
       state.currentTopic = '';
       state.topicTurns = 0;
       state.recentTopics = [];
+      const resetTs = Date.now();
+      state.syncMeta = {
+        resetAt: resetTs,
+        chatClearedAt: resetTs,
+        thoughtsClearedAt: { toro: resetTs, tama: resetTs },
+        deleted: {}
+      };
       for (const id of ['toro', 'tama']) {
         state.agents[id].memories = [];
         state.agents[id].traits = [];
@@ -3952,6 +4284,7 @@ ${roleHint}
         saveReflectCounters(id);
       }
       await Promise.all([
+        idbSet('sync_meta', state.syncMeta),
         idbSet('messages', []),
         idbSet('memories', []),
         idbSet('traits', []),
@@ -4007,7 +4340,10 @@ ${roleHint}
     });
 
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden' && state.liveMode) stopLiveMode();
+      if (document.visibilityState === 'hidden') {
+        if (state.liveMode) stopLiveMode();
+        state.speechUnlocked = false;
+      }
       if (document.visibilityState === 'visible' && isFbConfigured()) {
         if (Date.now() - state.lastSyncAt > 15000) syncPullAndMerge(true);
       }
@@ -4046,22 +4382,25 @@ ${roleHint}
     }
   }
 
+  function migratePersonas(settingsObj) {
+    let changed = false;
+    if (settingsObj.persona && settingsObj.persona.includes('語尾は「○○スシねぇ〜」を基本にしつつ') && !settingsObj.persona.includes('一人称')) {
+      settingsObj.persona = DEFAULT_SETTINGS.persona;
+      changed = true;
+    }
+    if (settingsObj.tamaPersona && (settingsObj.tamaPersona.includes('特定の語尾に縛られず') || (settingsObj.tamaPersona.includes('西郷隆盛のような大らかで懐の深い人柄') && !settingsObj.tamaPersona.includes('他の方言には崩さない')))) {
+      settingsObj.tamaPersona = DEFAULT_SETTINGS.tamaPersona;
+      changed = true;
+    }
+    return changed;
+  }
+
   async function init() {
-    const saved = loadLocal(SETTINGS_KEY, null);
-    if (saved) {
-      state.settings = { ...DEFAULT_SETTINGS, ...saved };
-      let migrated = false;
-      if (state.settings.persona && state.settings.persona.includes('語尾は「○○スシねぇ〜」を基本にしつつ') && !state.settings.persona.includes('一人称')) {
-        state.settings.persona = DEFAULT_SETTINGS.persona;
-        migrated = true;
-      }
-      if (state.settings.tamaPersona && (state.settings.tamaPersona.includes('特定の語尾に縛られず') || (state.settings.tamaPersona.includes('西郷隆盛のような大らかで懐の深い人柄') && !state.settings.tamaPersona.includes('他の方言には崩さない')))) {
-        state.settings.tamaPersona = DEFAULT_SETTINGS.tamaPersona;
-        migrated = true;
-      }
-      if (migrated) saveLocal(SETTINGS_KEY, state.settings);
+    const savedLocal = loadLocal(SETTINGS_KEY, null);
+    let legacy = null;
+    if (savedLocal) {
+      state.settings = { ...DEFAULT_SETTINGS, ...savedLocal };
     } else {
-      let legacy = null;
       for (const k of LEGACY_SETTINGS_KEYS) {
         legacy = loadLocal(k, null);
         if (legacy) break;
@@ -4086,16 +4425,19 @@ ${roleHint}
           voicePitch: legacy.voicePitch ?? DEFAULT_SETTINGS.voicePitch,
           voiceRate: legacy.voiceRate ?? DEFAULT_SETTINGS.voiceRate
         };
-        saveLocal(SETTINGS_KEY, state.settings);
       }
     }
     applyTheme();
 
     const [
+      savedIdb,
+      savedSyncMeta,
       msgs,
       mems, trs, lexs, ths, avs,
       tMems, tTrs, tLexs, tThs, tAvs
     ] = await Promise.all([
+      idbGet(SETTINGS_IDB_KEY, null),
+      idbGet('sync_meta', null),
       idbGet('messages', []),
       idbGet('memories', []),
       idbGet('traits', []),
@@ -4108,6 +4450,29 @@ ${roleHint}
       idbGet('tama_thoughts', []),
       idbGet('tama_avatars', {})
     ]);
+    state.syncMeta = normalizeSyncMeta(savedSyncMeta);
+
+    let needPersist = false;
+    if (!savedLocal && savedIdb && typeof savedIdb === 'object') {
+      state.settings = { ...DEFAULT_SETTINGS, ...savedIdb };
+      needPersist = true;
+    } else if (savedLocal && savedIdb && typeof savedIdb === 'object') {
+      const secretKeys = ['geminiKey', 'fbProject', 'fbApiKey', 'fbEmail', 'fbPassword'];
+      for (const k of secretKeys) {
+        if (!cleanInput(state.settings[k]) && cleanInput(savedIdb[k])) {
+          state.settings[k] = cleanInput(savedIdb[k]);
+          needPersist = true;
+        }
+      }
+    } else if (savedLocal && !savedIdb) {
+      needPersist = true;
+    } else if (legacy) {
+      needPersist = true;
+    }
+
+    if (migratePersonas(state.settings)) needPersist = true;
+    if (needPersist) saveSettings(state.settings);
+    applyTheme();
 
     state.messages = msgs || [];
     state.agents.toro.memories = (mems || []).map(normalizeMemory);
