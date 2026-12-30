@@ -1234,7 +1234,8 @@
     topicTurns: 0,
     recentTopics: [],
     memoryTab: 'events',
-    turnsSinceReflect: 0
+    turnsSinceReflect: 0,
+    reflecting: false
   };
 
   const $ = (id) => document.getElementById(id);
@@ -2396,6 +2397,7 @@
       const mood = (res.mood && res.mood !== 'thinking' && MOODS[res.mood]) ? res.mood : 'normal';
 
       state.turnsSinceReflect += 1;
+      saveLocal('toro_turns_since_reflect', state.turnsSinceReflect);
       state.messages.push({ id: Date.now() + 1, role: 'navi', text: reply, ts: Date.now() });
       await idbSet('messages', state.messages);
       await addMemories(res.new_memories);
@@ -2406,6 +2408,9 @@
       renderChat();
       setStatus('online');
       syncPushSafe();
+      if (state.turnsSinceReflect >= 4 && !state.reflecting) {
+        reflectAndConsolidate(false);
+      }
       speakText(reading, () => {
         if (state.liveMode) resumeVadListening(950);
         else resetAutoTimer();
@@ -2539,7 +2544,8 @@
   }
 
   async function reflectAndConsolidate(manual = false) {
-    if (state.busy) return;
+    if (state.reflecting) return;
+    if (manual && state.busy) return;
     if (!cleanInput(state.settings.geminiKey)) {
       if (manual) showToast('Gemini API Keyを設定してください');
       return;
@@ -2548,11 +2554,14 @@
       if (manual) showToast('まだ振り返る記憶がありません');
       return;
     }
-    clearTimeout(state.autoTimer);
-    state.autoTimer = null;
-    state.busy = true;
-    setStatus('thinking');
-    setMood('thinking');
+    state.reflecting = true;
+    if (manual) {
+      clearTimeout(state.autoTimer);
+      state.autoTimer = null;
+      state.busy = true;
+      setStatus('thinking');
+      setMood('thinking');
+    }
 
     const memLines = state.memories.slice(-30)
       .map((m) => `- [id:${m.id}][重要度${m.importance || 3}][想起${m.hits || 0}] ${m.text}`)
@@ -2590,22 +2599,30 @@
       }
 
       state.turnsSinceReflect = 0;
+      saveLocal('toro_turns_since_reflect', 0);
       state.thoughts.push({ id: Date.now(), topic: '記憶整理', thought: reflection, utterance: '', mood: 'thinking', ts: Date.now() });
       if (state.thoughts.length > 60) state.thoughts = state.thoughts.slice(-60);
       await idbSet('thoughts', state.thoughts);
 
       renderThoughts();
-      setMood('normal');
-      setStatus('online');
+      if (manual) {
+        setMood('normal');
+        setStatus('online');
+        showToast('記憶と個性を整理しました');
+      }
       syncPushSafe();
-      if (manual) showToast('記憶と個性を整理しました');
     } catch (err) {
-      setStatus('error');
-      setMood('normal');
-      if (manual) showToast(`記憶整理エラー: ${err.message}`);
+      if (manual) {
+        setStatus('error');
+        setMood('normal');
+        showToast(`記憶整理エラー: ${err.message}`);
+      }
     } finally {
-      state.busy = false;
-      resetAutoTimer();
+      state.reflecting = false;
+      if (manual) {
+        state.busy = false;
+        resetAutoTimer();
+      }
     }
   }
 
@@ -2651,6 +2668,7 @@
       const reading = String(res.reading || '').trim() || utterance;
       const mood = (res.mood && res.mood !== 'thinking' && MOODS[res.mood]) ? res.mood : 'normal';
       state.turnsSinceReflect += 1;
+      saveLocal('toro_turns_since_reflect', state.turnsSinceReflect);
 
       if (topic) {
         if (!mustSwitch && state.currentTopic && state.currentTopic === topic) {
@@ -3321,6 +3339,7 @@
     state.lexicon = lexs || [];
     state.thoughts = ths || [];
     state.avatars = avs || {};
+    state.turnsSinceReflect = Number(loadLocal('toro_turns_since_reflect', 0)) || 0;
 
     renderNavi();
     renderChat();
