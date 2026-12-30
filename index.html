@@ -1484,7 +1484,8 @@
     memoryTab: 'events',
     memoryChar: 'toro',
     thoughtChar: 'toro',
-    avatarChar: 'toro'
+    avatarChar: 'toro',
+    dirtyDocs: new Set()
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1570,7 +1571,8 @@
     }
   }
 
-  async function idbSet(key, value) {
+  async function idbSet(key, value, markDirty = true) {
+    if (markDirty) state.dirtyDocs.add(key);
     try {
       const db = await openDB();
       await new Promise((resolve, reject) => {
@@ -2649,7 +2651,7 @@
       .map((x) => x.m);
     if (touch && ranked.length) {
       for (const m of ranked) m.hits = (m.hits || 0) + 1;
-      idbSet(idbKey(agentId, 'memories'), ag.memories);
+      idbSet(idbKey(agentId, 'memories'), ag.memories, false);
     }
     return ranked;
   }
@@ -3448,7 +3450,7 @@ ${roleHint}
 
       if (rMsg) {
         state.messages = mergeById(state.messages, rMsg, 200);
-        await idbSet('messages', state.messages);
+        await idbSet('messages', state.messages, false);
       }
       const pairs = [
         ['toro', rMem, rTr, rLex, rTh, rAv],
@@ -3456,11 +3458,11 @@ ${roleHint}
       ];
       for (const [id, m, tr, lx, th, av] of pairs) {
         const ag = state.agents[id];
-        if (m) { ag.memories = mergeById(ag.memories, m, 100).map(normalizeMemory); await idbSet(idbKey(id, 'memories'), ag.memories); }
-        if (tr) { ag.traits = mergeById(ag.traits, tr, 20); await idbSet(idbKey(id, 'traits'), ag.traits); }
-        if (lx) { ag.lexicon = mergeById(ag.lexicon, lx, 20); await idbSet(idbKey(id, 'lexicon'), ag.lexicon); }
-        if (th) { ag.thoughts = mergeById(ag.thoughts, th, 60); await idbSet(idbKey(id, 'thoughts'), ag.thoughts); }
-        if (av) { ag.avatars = { ...av, ...ag.avatars }; await idbSet(idbKey(id, 'avatars'), ag.avatars); }
+        if (m) { ag.memories = mergeById(ag.memories, m, 100).map(normalizeMemory); await idbSet(idbKey(id, 'memories'), ag.memories, false); }
+        if (tr) { ag.traits = mergeById(ag.traits, tr, 20); await idbSet(idbKey(id, 'traits'), ag.traits, false); }
+        if (lx) { ag.lexicon = mergeById(ag.lexicon, lx, 20); await idbSet(idbKey(id, 'lexicon'), ag.lexicon, false); }
+        if (th) { ag.thoughts = mergeById(ag.thoughts, th, 60); await idbSet(idbKey(id, 'thoughts'), ag.thoughts, false); }
+        if (av) { ag.avatars = { ...av, ...ag.avatars }; await idbSet(idbKey(id, 'avatars'), ag.avatars, false); }
       }
 
       renderChat();
@@ -3474,29 +3476,53 @@ ${roleHint}
     }
   }
 
-  async function syncPush(silent = false) {
+  const ALL_SYNC_KEYS = [
+    'messages',
+    'memories', 'traits', 'lexicon', 'thoughts', 'avatars',
+    'tama_memories', 'tama_traits', 'tama_lexicon', 'tama_thoughts', 'tama_avatars'
+  ];
+
+  async function buildSyncPayload(key) {
+    switch (key) {
+      case 'messages': return state.messages.slice(-200);
+      case 'memories': return state.agents.toro.memories.slice(-100);
+      case 'traits': return state.agents.toro.traits.slice(-20);
+      case 'lexicon': return state.agents.toro.lexicon.slice(-20);
+      case 'thoughts': return state.agents.toro.thoughts.slice(-60);
+      case 'tama_memories': return state.agents.tama.memories.slice(-100);
+      case 'tama_traits': return state.agents.tama.traits.slice(-20);
+      case 'tama_lexicon': return state.agents.tama.lexicon.slice(-20);
+      case 'tama_thoughts': return state.agents.tama.thoughts.slice(-60);
+      case 'avatars':
+      case 'tama_avatars': {
+        const id = key === 'avatars' ? 'toro' : 'tama';
+        const out = {};
+        for (const [k, v] of Object.entries(state.agents[id].avatars)) {
+          out[k] = await shrinkDataUrl(v, 160000);
+        }
+        return out;
+      }
+      default: return null;
+    }
+  }
+
+  async function syncPush(silent = false, forceAll = false) {
     if (!isFbConfigured()) return;
+    const targets = forceAll
+      ? ALL_SYNC_KEYS.slice()
+      : ALL_SYNC_KEYS.filter((k) => state.dirtyDocs.has(k));
+    if (!targets.length) {
+      if (!silent) showToast('クラウドは最新です');
+      return;
+    }
     try {
       const auth = await fbEnsureAuth();
-      const safeAv = { toro: {}, tama: {} };
-      for (const id of ['toro', 'tama']) {
-        for (const [k, v] of Object.entries(state.agents[id].avatars)) {
-          safeAv[id][k] = await shrinkDataUrl(v, 160000);
-        }
-      }
-      await Promise.all([
-        fbSetDoc(auth, 'data/messages', state.messages.slice(-200)),
-        fbSetDoc(auth, 'data/memories', state.agents.toro.memories.slice(-100)),
-        fbSetDoc(auth, 'data/traits', state.agents.toro.traits.slice(-20)),
-        fbSetDoc(auth, 'data/lexicon', state.agents.toro.lexicon.slice(-20)),
-        fbSetDoc(auth, 'data/thoughts', state.agents.toro.thoughts.slice(-60)),
-        fbSetDoc(auth, 'data/avatars', safeAv.toro),
-        fbSetDoc(auth, 'data/tama_memories', state.agents.tama.memories.slice(-100)),
-        fbSetDoc(auth, 'data/tama_traits', state.agents.tama.traits.slice(-20)),
-        fbSetDoc(auth, 'data/tama_lexicon', state.agents.tama.lexicon.slice(-20)),
-        fbSetDoc(auth, 'data/tama_thoughts', state.agents.tama.thoughts.slice(-60)),
-        fbSetDoc(auth, 'data/tama_avatars', safeAv.tama)
-      ]);
+      const jobs = await Promise.all(targets.map(async (key) => {
+        const payload = await buildSyncPayload(key);
+        return fbSetDoc(auth, `data/${key}`, payload);
+      }));
+      void jobs;
+      for (const key of targets) state.dirtyDocs.delete(key);
       state.lastSyncAt = Date.now();
       if (!silent) showToast('クラウドへ保存しました');
     } catch (err) {
@@ -3505,7 +3531,7 @@ ${roleHint}
   }
 
   function syncPushSafe() {
-    if (isFbConfigured()) syncPush(true);
+    if (isFbConfigured()) syncPush(true, false);
   }
 
   // --- Backup Export / Import (Backward compatible with Toro-only JSON) ---
@@ -3925,7 +3951,7 @@ ${roleHint}
       else setBubble('新しく始めるスシねぇ〜！よろしくスシ！', 'toro');
       $('dlgSettings').close();
       showToast('すべての会話・記憶・個性をリセットしました');
-      if (isFbConfigured()) await syncPush(true);
+      if (isFbConfigured()) await syncPush(true, true);
       resetAutoTimer();
     });
 
@@ -3951,7 +3977,7 @@ ${roleHint}
     $('btnFbPush').addEventListener('click', () => {
       applySettingsFromForm();
       if (!isFbConfigured()) { showToast('Firebaseの4項目をすべて入力してください'); return; }
-      syncPush(false);
+      syncPush(false, true);
     });
     $('btnExport').addEventListener('click', exportBackup);
     $('btnImport').addEventListener('click', () => $('importFile').click());
