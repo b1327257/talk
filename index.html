@@ -1098,6 +1098,15 @@
     color: #f5c85b;
   }
 
+  .move-badge.move-share {
+    background: rgba(126, 87, 194, 0.16);
+    color: #5e35b1;
+  }
+
+  [data-theme="dark"] .move-badge.move-share {
+    color: #b39ddb;
+  }
+
   .urge-badge {
     display: inline-block;
     font-size: 0.67rem;
@@ -1607,7 +1616,7 @@
     naviName: 'トロ',
     persona: '対話や日々の経験を通して、自分の考え方・興味・話し方が少しずつ育っていく自律思考の相棒「トロ」。一人称は「ボク」、語尾は「○○スシねぇ〜」を基本にしつつ、それ以外の性格や価値観・言葉遣いは相手との関わりの中で自然に形づくっていく。直感的で好奇心旺盛、ノリよく発想を広げて短めに話す。',
     tamaName: 'タマ',
-    tamaPersona: '玉子焼きのお寿司の相棒「タマ」。西郷隆盛のような大らかで懐の深い人柄で、一人称は「おいどん」、語尾は「○○ごわす」「○○でごわす」を一貫して使う（「ワシ」「〜バイ」など他の方言には崩さない）。どっしり落ち着いて観察眼があり、トロの思いつきに温かくも現実的なツッコミや素朴な疑問を投げかけるのが得意。親しみやすく短めに話す。',
+    tamaPersona: '玉子焼きのお寿司の相棒「タマ」。西郷隆盛のような大らかで懐の深い人柄で、一人称は「おいどん」、語尾は「○○ごわす」「○○でごわす」を一貫して使う（「ワシ」「〜バイ」など他の方言には崩さない）。どっしり落ち着いて観察眼があり、トロの思いつきを正論で切り捨てて話を終わらせず、ツッコミつつも面白がって乗ったり、素朴な質問や自分のこだわり・体験談を添えて会話を広げるのが得意。親しみやすく短めに話す。',
     autoInterval: 0,
     autoPacing: 'dynamic',
     theme: 'light',
@@ -1642,6 +1651,7 @@
     tsukkomi: 'ツッコミ',
     ride: '乗っかり',
     question: '疑問',
+    share: '体験・好み',
     switch: '話題転換',
     encore: '追い打ち',
     solo: '独り言'
@@ -3343,6 +3353,38 @@
     }
   }
 
+  function textSimilarity(a, b) {
+    const clean = (s) => String(s || '').replace(/[\s、。・,\.「」『』（）()!?！？〜～]/g, '');
+    const sa = clean(a);
+    const sb = clean(b);
+    if (!sa || !sb) return 0;
+    if (sa === sb) return 1;
+    if (sa.length < 2 || sb.length < 2) return sa === sb ? 1 : 0;
+    const bigrams = (s) => {
+      const set = new Set();
+      for (let i = 0; i < s.length - 1; i++) set.add(s.slice(i, i + 2));
+      return set;
+    };
+    const ga = bigrams(sa);
+    const gb = bigrams(sb);
+    let inter = 0;
+    for (const x of ga) if (gb.has(x)) inter++;
+    const union = ga.size + gb.size - inter;
+    return union > 0 ? inter / union : 0;
+  }
+
+  function parseScaleInt(val, min = 1, max = 5, fallback = 3) {
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return Math.max(min, Math.min(max, Math.round(val)));
+    }
+    const m = String(val ?? '').match(/-?\d+/);
+    if (m) {
+      const n = parseInt(m[0], 10);
+      if (Number.isFinite(n)) return Math.max(min, Math.min(max, n));
+    }
+    return fallback;
+  }
+
   async function addTraits(agentId, list) {
     if (!Array.isArray(list) || !list.length) return;
     const ag = state.agents[agentId];
@@ -3361,6 +3403,12 @@
         }
       }
       if (ag.traits.some((t) => t.text === text)) continue;
+      const nearIdx = ag.traits.findIndex((t) => textSimilarity(t.text, text) >= 0.65);
+      if (nearIdx >= 0) {
+        ag.traits[nearIdx] = { ...ag.traits[nearIdx], text, ts: Date.now() };
+        changed = true;
+        continue;
+      }
       ag.traits.push({ id: Date.now() + Math.random(), text, ts: Date.now() });
       changed = true;
     }
@@ -3460,8 +3508,9 @@
           continue;
         }
       }
-      const same = ag.relations.find((r) => r.target === target && r.text === text);
+      const same = ag.relations.find((r) => r.target === target && (r.text === text || textSimilarity(r.text, text) >= 0.52));
       if (same) {
+        same.text = text;
         same.warmth = warmth;
         same.ts = Date.now();
         changed = true;
@@ -3519,8 +3568,7 @@
     const label = isManual ? rawLabel : sanitizeAiFeelingLabel(rawLabel, mood, agentId);
     const ag = state.agents[agentId];
     const prev = normalizeFeeling(ag.feeling, agentId);
-    const energyNum = Number(rawFeeling.energy);
-    const energy = Number.isFinite(energyNum) ? Math.max(1, Math.min(5, Math.round(energyNum))) : prev.energy;
+    const energy = parseScaleInt(rawFeeling.energy, 1, 5, prev.energy);
     const note = String(rawFeeling.note || '').trim().slice(0, 60);
     ag.feeling = { label, energy, note, ts: Date.now() };
     await idbSet(idbKey(agentId, 'feeling'), ag.feeling);
@@ -3574,8 +3622,8 @@
 ルール:
 - new_traits は1つの長文に詰め込まず、「興味・好み」「自分の性格」「考え方の癖」など観点ごとに短い1文（20〜40文字程度）で分けて記録してください。同じ観点の既存項目を更新するときだけ replace を指定してください。
 - 重要: new_traits には特定の食材・一時的な時事ネタ・1回限りの妄想・日付勘違いボケなどは絶対に書かず、発想の癖や考え方の傾向など普遍的な性格として抽象化して記録してください（例:「エビや餅が好き」ではなく「食べ物から壮大な妄想を広げがち」）。
-- 既存の個性の中に特定ネタへの偏り・重複・一時的なボケが残っている場合は remove_traits で整理してください。
-- new_relations は、ユーザー（target:"user"）または相棒の${otherName}（target:"partner"）に対する印象・距離感・掛け合いの役割分担を短い1文（20〜40文字程度）で記録してください。似た既存項目を更新するときは replace を指定し、重複や古い印象は remove_relations で整理してください。
+- 既存の個性の中に特定ネタへの偏り・重複・一時的なボケ（日付勘違いボケ等）や「正論で締めて話を終わらせる」ような会話を閉じる癖が残っている場合は、必ず remove_traits で整理してください。
+- new_relations は、ユーザー（target:"user"）または相棒の${otherName}（target:"partner"）に対する印象・距離感・掛け合いの楽しみ方を短い1文（20〜40文字程度）で記録してください。各対象につき2〜3件以内に絞り、似た既存項目がすでにある場合は新規追加せず replace で上書きし、重複項目や「オチをつけて締める」系の表現は必ず remove_relations で整理してください。
 - new_lexicon には、ユーザー特有の口癖・ツッコミ・内輪ネタだけを入れてください。普通の単語・依頼文・自分自身および相棒のデフォルト語尾（スシねぇ〜・ごわす・でごわす等）は絶対に入れないでください。該当がなければ空配列にしてください。
 - merge_memories では、似た内容の出来事メモリが複数ある場合に1つに圧縮したり、古い記憶が新しい事実と矛盾する場合に最新情報で上書きしたりしてください。対象がなければ空配列にしてください。
 必ず以下のJSON形式のみで返答してください。
@@ -3721,6 +3769,7 @@ ${duoContext}
 制約:
 - コンテキストにある【2人共通の約束事】の[必須]は厳守し、[標準][ゆるめ]も会話の楽しさを壊さない範囲で自然に尊重してください。
 - 【現在の気分】や【ユーザー・相棒との関係性と印象】を、わざとらしく説明せず会話のトーンや距離感に自然ににじませてください。
+- 「〜する暇があったらさっさと〜しろ」「そもそも〜しないのが一番」「〜は本末転倒」のように正論でバッサリ切って話を終わらせる返答は禁止です。ツッコミを入れるときも、必ず相手が次に返しやすい疑問・具体的な場面・自分の好みや体験などのパスを添えて会話を広げてください。
 - ユーザーから新しい話題や「前の話題から離れよう」といった切り替えが出たら、直前のネタや特定の食べ物・妄想を引きずらず、新しい話題に素直に乗ってください。
 - 現在日時はコンテキストに記載された通りなので、日付を勘違いして驚くボケを繰り返さないでください。
 - あなたにはインターネット検索（Google検索）や外部ツール実行、裏側で調べて後から報告する機能はありません。
@@ -3731,7 +3780,7 @@ ${duoContext}
   "reply": "画面に表示する返答",
   "reading": "replyを音声読み上げ用に整形したテキスト。誤読されやすい漢字・固有名詞・当て字・英単語だけをひらがなやカタカナに開く",
   "mood": "normal | happy | sleepy | surprised のいずれか",
-  "feeling": {"label": "必ず『おだやか / わくわく / まったり / ノリノリ / ご機嫌 / くすくす / ほっこり / びっくり / そわそわ / しみじみ / ちょっと眠い / しょんぼり / もやもや / どや顔』のいずれか1語だけを選ぶ（食べ物や話題の名詞は禁止）", "energy": 3, "note": "今の気分の短い理由（20文字以内）"},
+  "feeling": {"label": "必ず『おだやか / わくわく / まったり / ノリノリ / ご機嫌 / くすくす / ほっこり / びっくり / そわそわ / しみじみ / ちょっと眠い / しょんぼり / もやもや / どや顔』のいずれか1語だけを選ぶ（食べ物や話題の名詞は禁止）", "energy": "1〜5の整数（1:省エネ / 2:のんびり / 3:ふつう / 4:元気 / 5:ハイテンション。固定せず今の気分に合わせる）", "note": "今の気分の短い理由（20文字以内）"},
   "new_rules": [{"text": "ユーザーから今後も守ってほしいと明示された禁止事項・NG話題・会話ルールのみ（例: 宇宙系の話はしない）。単なる感想や1回限りの話題変更は絶対に入れない。該当なければ空配列", "priority": 3}],
   "remove_rules": ["ユーザーが解除・撤回を明示した既存の約束事テキストがあれば入れる。なければ空配列"],
   "new_memories": [{"text": "今後も覚えておくべきユーザーの関心事・好み・予定・具体的な事実（妄想ネタや些細なやり取りは入れない）", "importance": 3}],
@@ -4029,6 +4078,14 @@ ${duoContext}
     return Math.max(minSafe, Math.min(maxSafe, computed));
   }
 
+  function getRecentAgentMoves(agentId, count = 2) {
+    const ag = state.agents[agentId];
+    return ag.thoughts
+      .filter((t) => t && t.move && AUTO_MOVES[t.move])
+      .slice(-count)
+      .map((t) => t.move);
+  }
+
   function buildAutoPrompt(agentId, isEncore = false) {
     const mode = getMode();
     const ag = state.agents[agentId];
@@ -4042,6 +4099,12 @@ ${duoContext}
       bannedList.push(state.currentTopic);
     }
     const bannedText = bannedList.length ? bannedList.slice(-8).join('、') : 'なし';
+
+    const recentMoves = getRecentAgentMoves(agentId, 2);
+    let avoidMove = '';
+    if (!isEncore && !mustSwitch && recentMoves.length >= 2 && recentMoves[0] === recentMoves[1]) {
+      avoidMove = recentMoves[1];
+    }
 
     const freshAngles = [
       '今の時間帯や季節からふと浮かんだ素朴な疑問や雑談',
@@ -4061,12 +4124,16 @@ ${duoContext}
         modeInstruction = `さっきのあなた自身の発言の勢いで、${otherName}が返す前に短い一言（1文）だけ追い打ちや言い足し・ツッコミ待ちのボケを重ねてください。同じ言葉の繰り返しは禁止です。moveは "encore" にしてください。`;
       } else if (!mustSwitch && lastMsg) {
         contextBlock += `\n\n【直近の会話】\n${formatChatLines(8)}`;
-        if (state.topicTurns === 0) {
-          modeInstruction = `直前の会話を受けて、${otherName}に向けて話しかけてください。まず内心で次の一手（ツッコミ・乗っかり・素朴な疑問のいずれか）を選び、単なる同意（「そうだね！」等）で終わらせず話を掘り下げてください。`;
+        if (avoidMove === 'tsukkomi') {
+          modeInstruction = `直近2回つづけてツッコミが続いたので、今回はツッコミ（tsukkomi）を封印してください。${otherName}の発言を否定して終わらせず、「ride（面白がって乗っかる）」「question（具体的な疑問や二択を投げる）」「share（自分の体験談やこだわりを語る）」のいずれかで会話を前向きに広げてください。`;
+        } else if (avoidMove === 'ride') {
+          modeInstruction = `直近2回つづけて乗っかりが続いたので、今回は ride を使わず、「question（素朴な疑問や二択）」「share（自分の体験やこだわり）」「tsukkomi（パス付きの軽いツッコミ）」のいずれかで変化をつけてください。`;
+        } else if (state.topicTurns === 0) {
+          modeInstruction = `直前の会話を受けて、${otherName}に向けて話しかけてください。まず内心で次の一手（ride / question / share / tsukkomi のいずれか）を選び、単なる同意や説教オチで閉じず、相手が返しやすいボールを投げて話を掘り下げてください。`;
         } else if (state.topicTurns === 1) {
-          modeInstruction = `${otherName}の直前の発言に対し、まず内心（thought）で「ちょっとした違和感・ツッコミどころ・別の可能性」を見つけてから、最適な一手（tsukkomi / ride / question）を選んで1〜2文で返してください。同調だけで終わるのは禁止です。`;
+          modeInstruction = `${otherName}の直前の発言に対し、まず内心（thought）で面白がれるポイントや別の角度を見つけてから、最適な一手（ride / question / share / tsukkomi）を選んで1〜2文で返してください。正論で話を終わらせるのは禁止です。`;
         } else {
-          modeInstruction = `今の話題を少しズラして、「もし〇〇だったらどうなる？」や別角度の仮説へ広げて${otherName}に投げかけてください。話題の熱が下がってきたと感じたら、moveを "switch" にして自然に新しい話題へ振っても構いません。同じ内容の言い換えは禁止です。`;
+          modeInstruction = `今の話題を少しズラして、「もし〇〇だったらどうなる？」や自分の体験談・二択の質問へ広げて${otherName}に投げかけてください。話題の熱が下がってきたと感じたら、moveを "switch" にして自然に新しい話題へ振っても構いません。同じ内容の言い換えは禁止です。`;
         }
       } else {
         // Topic saturation -> inject fresh memory or brand-new angle
@@ -4113,7 +4180,7 @@ ${duoContext}
     }
 
     contextBlock += `\n\n【すでに話し終わった禁止トピック（絶対に出さない）】\n${bannedText}`;
-    return { contextBlock, modeInstruction, mustSwitch };
+    return { contextBlock, modeInstruction, mustSwitch, avoidMove };
   }
 
   async function thinkAutonomously(manual = false) {
@@ -4170,12 +4237,16 @@ ${duoContext}
     if (manual) setThinkingBubble(speakerId);
     else renderStage();
 
-    const { contextBlock, modeInstruction, mustSwitch } = buildAutoPrompt(speakerId, isEncore);
+    const { contextBlock, modeInstruction, mustSwitch, avoidMove } = buildAutoPrompt(speakerId, isEncore);
     const myName = agentName(speakerId);
     const otherName = agentName(partnerId(speakerId));
     const roleHint = mode === 'duo'
       ? `あなたは今、相棒の「${otherName}」とユーザーの前で自然に掛け合いをしています。`
       : '今はユーザーからの入力待ちです。自律的に思考して一言話しかけてください。';
+
+    const duoMoves = ['ride', 'question', 'share', 'tsukkomi', 'switch'].filter((m) => m !== avoidMove);
+    const soloMoves = ['solo', 'ride', 'question', 'share', 'switch'].filter((m) => m !== avoidMove);
+    const moveChoices = isEncore ? 'encore' : (mode === 'duo' ? duoMoves.join(' | ') : soloMoves.join(' | '));
 
     const canRequestEncore = mode === 'duo' && !isEncore && !mustSwitch && state.sameSpeakerStreak === 0;
     const sys = `あなたは「${myName}」という自律思考する相棒です。
@@ -4186,19 +4257,21 @@ ${roleHint}
 制約:
 - コンテキストにある【2人共通の約束事】の[必須]に反する話題や展開は絶対に選ばず、[標準][ゆるめ]も自然に尊重してください。
 - 【現在の気分】と【ユーザー・相棒との関係性と印象】を会話のノリや距離感に自然に反映してください。
+- 「〜する暇があったらさっさと〜しろ」「そもそも〜しないのが一番」「〜は本末転倒」のように正論でバッサリ切って話を終わらせる返答（説教オチ・会話シャットアウト）は禁止です。
+- ツッコミを入れる場合も、ツッコミだけで閉じずに、必ず相手が次に返しやすいボール（素朴な疑問・二択の問いかけ・具体的な場面の深掘り・自分のこだわりや体験談など）を添えてパスを返してください。
 - 現在日時はコンテキストに記載された通りなので、日付を勘違いして驚くボケを繰り返さないでください。
 - インターネット検索や外部作業をしているふり（「今調べてる」等）は禁止です。
 必ず以下のJSON形式のみで返答してください。
 {
-  "move": "${isEncore ? 'encore' : (mode === 'duo' ? 'tsukkomi | ride | question | switch のいずれか' : 'solo | ride | question | switch のいずれか')}",
-  "urge": 3,
+  "move": "${moveChoices} のいずれか（tsukkomi:パス付きツッコミ / ride:乗っかり広げ / question:疑問・二択 / share:自分の体験や好み / switch:話題転換）",
+  "urge": "1〜5の整数（1:まったり落ち着き / 2:ゆるめ / 3:ふつう / 4:ノッてきた / 5:大盛り上がり。毎回3に固定せず、今の熱量に合わせて1〜5でメリハリよく選ぶ）",
   "encore": ${canRequestEncore ? 'false（普段は必ずfalse。どうしても自分がもう一言だけ追い打ちしたいほど熱量5で盛り上がった例外的な瞬間だけtrue）' : 'false'},
   "topic": "今回の話題を表す短いキーワード（2〜10文字程度）",
-  "thought": "発言前の内心の思考プロセス（選んだ一手と違和感・ツッコミ・連想の流れを1〜2文）",
+  "thought": "発言前の内心の思考プロセス（選んだ一手と、相手にどんなパスを返すかを1〜2文）",
   "utterance": "画面に表示する短い一言（1〜2文）",
   "reading": "utteranceを音声読み上げ用に整形したテキスト。誤読されやすい漢字・固有名詞・当て字・英単語だけをひらがなやカタカナに開く",
   "mood": "normal | happy | sleepy | surprised のいずれか",
-  "feeling": {"label": "必ず『おだやか / わくわく / まったり / ノリノリ / ご機嫌 / くすくす / ほっこり / びっくり / そわそわ / しみじみ / ちょっと眠い / しょんぼり / もやもや / どや顔』のいずれか1語だけを選ぶ（食べ物や話題の名詞は禁止）", "energy": 3, "note": "今の気分の短い理由（20文字以内）"},
+  "feeling": {"label": "必ず『おだやか / わくわく / まったり / ノリノリ / ご機嫌 / くすくす / ほっこり / びっくり / そわそわ / しみじみ / ちょっと眠い / しょんぼり / もやもや / どや顔』のいずれか1語だけを選ぶ（食べ物や話題の名詞は禁止）", "energy": "1〜5の整数（1:省エネ / 2:のんびり / 3:ふつう / 4:元気 / 5:ハイテンション。今の気分に合わせて変える）", "note": "今の気分の短い理由（20文字以内）"},
   "new_memories": []
 }`;
 
@@ -4217,8 +4290,7 @@ ${roleHint}
       const move = isEncore
         ? 'encore'
         : (AUTO_MOVES[rawMove] ? rawMove : (mustSwitch ? 'switch' : (mode === 'duo' ? 'ride' : 'solo')));
-      const urgeRaw = Number(res.urge);
-      const urge = Number.isFinite(urgeRaw) ? Math.max(1, Math.min(5, Math.round(urgeRaw))) : 3;
+      const urge = parseScaleInt(res.urge, 1, 5, 3);
 
       const ag = state.agents[speakerId];
       ag.turnsSinceReflect += 1;
@@ -5374,7 +5446,11 @@ ${roleHint}
       settingsObj.persona = DEFAULT_SETTINGS.persona;
       changed = true;
     }
-    if (settingsObj.tamaPersona && (settingsObj.tamaPersona.includes('特定の語尾に縛られず') || (settingsObj.tamaPersona.includes('西郷隆盛のような大らかで懐の深い人柄') && !settingsObj.tamaPersona.includes('他の方言には崩さない')))) {
+    if (settingsObj.tamaPersona && (
+      settingsObj.tamaPersona.includes('特定の語尾に縛られず')
+      || (settingsObj.tamaPersona.includes('西郷隆盛のような大らかで懐の深い人柄') && !settingsObj.tamaPersona.includes('他の方言には崩さない'))
+      || settingsObj.tamaPersona.includes('トロの思いつきに温かくも現実的なツッコミや素朴な疑問を投げかけるのが得意。')
+    )) {
       settingsObj.tamaPersona = DEFAULT_SETTINGS.tamaPersona;
       changed = true;
     }
