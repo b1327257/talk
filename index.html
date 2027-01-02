@@ -424,6 +424,10 @@
     animation: squishBounce 0.42s cubic-bezier(0.25, 1.4, 0.5, 1);
   }
 
+  .navi-wrap.react-nod .navi-body {
+    animation: reactNod 0.52s ease-in-out;
+  }
+
   .navi-body img {
     width: 138px;
     height: 138px;
@@ -465,6 +469,13 @@
     30% { transform: scale(1.12, 0.86) translateY(6px); }
     65% { transform: scale(0.95, 1.07) translateY(-6px); }
     100% { transform: scale(1, 1); }
+  }
+
+  @keyframes reactNod {
+    0% { transform: translateY(0) rotate(0deg); }
+    32% { transform: translateY(6px) rotate(4deg) scale(1.03, 0.96); }
+    68% { transform: translateY(-3px) rotate(-2deg) scale(0.99, 1.02); }
+    100% { transform: translateY(0) rotate(0deg); }
   }
 
   .navi-wrap.mood-happy .navi-body { animation: happyBounce 1.15s ease-in-out infinite; }
@@ -1107,6 +1118,20 @@
     color: #b39ddb;
   }
 
+  .move-badge.move-recall {
+    background: rgba(3, 155, 229, 0.16);
+    color: #0277bd;
+  }
+
+  [data-theme="dark"] .move-badge.move-recall {
+    color: #81d4fa;
+  }
+
+  .move-badge.move-pass {
+    background: rgba(120, 144, 156, 0.18);
+    color: var(--text-sub);
+  }
+
   .urge-badge {
     display: inline-block;
     font-size: 0.67rem;
@@ -1652,8 +1677,10 @@
     ride: '乗っかり',
     question: '疑問',
     share: '体験・好み',
+    recall: '記憶想起',
     switch: '話題転換',
     encore: '追い打ち',
+    pass: '静観',
     solo: '独り言'
   };
   const SYNC_DEBOUNCE_MS = 8000;
@@ -1762,6 +1789,8 @@
     syncInFlight: false,
     autoStreak: 0,
     sameSpeakerStreak: 0,
+    partnerSilentStreak: 0,
+    autoPassStreak: 0,
     pendingEncoreAgent: null,
     lastMove: '',
     lastUrge: 3,
@@ -1996,6 +2025,19 @@
     if (!MOODS[mood]) mood = 'normal';
     state.agents[agentId].mood = mood;
     renderStage();
+  }
+
+  function triggerNodReaction(agentId, mood = null) {
+    if (mood && mood !== 'thinking' && MOODS[mood]) {
+      setMood(agentId, mood);
+    }
+    const wrap = $(agentId === 'toro' ? 'naviWrapToro' : 'naviWrapTama');
+    if (!wrap) return;
+    wrap.classList.remove('react-nod');
+    void wrap.offsetWidth;
+    wrap.classList.add('react-nod');
+    clearTimeout(wrap._nodTimer);
+    wrap._nodTimer = setTimeout(() => wrap.classList.remove('react-nod'), 580);
   }
 
   function setBubble(text, speakerId = null) {
@@ -3276,27 +3318,184 @@
     return sorted.map((r) => `- [${RULE_PRIORITY_LABELS[r.priority] || '標準'}] ${r.text}`).join('\n');
   }
 
-  function buildIdentityBlock(agentId) {
+  function sampleItems(arr, count) {
+    if (!Array.isArray(arr) || !arr.length || count <= 0) return [];
+    if (arr.length <= count) return arr.slice();
+    const copy = arr.slice();
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy.slice(0, count);
+  }
+
+  function getTimeAndGapInfo(prevTs = 0) {
+    const nowDate = new Date();
+    const nowStr = nowDate.toLocaleString('ja-JP', { hour12: false });
+    const hour = nowDate.getHours();
+    let band = '昼';
+    let toneHint = '';
+    if (hour >= 0 && hour < 5) {
+      band = '深夜';
+      toneHint = '深夜帯なので落ち着いたトーンで短めに（ただし毎回眠気や挨拶を繰り返さない）';
+    } else if (hour >= 5 && hour < 11) {
+      band = '朝';
+      toneHint = '朝のさわやかで軽めな空気感（挨拶の連発は不要）';
+    } else if (hour >= 11 && hour < 17) {
+      band = '昼';
+      toneHint = '';
+    } else if (hour >= 17 && hour < 20) {
+      band = '夕方';
+      toneHint = '少しゆったりした夕方の空気感';
+    } else {
+      band = '夜';
+      toneHint = 'くつろいだ夜の雑談トーン';
+    }
+
+    let gapLevel = 'fresh';
+    let gapLine = '';
+    let elapsedMin = 0;
+    if (prevTs > 0) {
+      const diffMs = Math.max(0, nowDate.getTime() - prevTs);
+      elapsedMin = Math.floor(diffMs / 60000);
+      const prevDate = new Date(prevTs);
+      const dayChanged = prevDate.getFullYear() !== nowDate.getFullYear()
+        || prevDate.getMonth() !== nowDate.getMonth()
+        || prevDate.getDate() !== nowDate.getDate();
+      if (dayChanged || elapsedMin >= 120) {
+        gapLevel = 'long_break';
+        const hrs = Math.max(1, Math.round(elapsedMin / 60));
+        gapLine = dayChanged
+          ? '前回の発言から日付が変わった。直前の細かい流れを引きずらず自然に切り出してOK。'
+          : `前回の発言から約${hrs}時間空いた。直前の細かい流れを引きずらず自然に切り出してOK。`;
+      } else if (elapsedMin >= 15) {
+        gapLevel = 'short_break';
+        gapLine = `前回の発言から約${elapsedMin}分空いた。一息ついた自然なテンションで話す。`;
+      }
+    }
+    const headerLines = [`現在日時: ${nowStr}（${band}）`];
+    if (toneHint) headerLines.push(`時間帯の空気感: ${toneHint}`);
+    if (gapLine) headerLines.push(`経過時間: ${gapLine}`);
+    return { nowStr, hour, band, isLateNight: hour >= 0 && hour < 5, gapLevel, elapsedMin, header: headerLines.join('\n') };
+  }
+
+  function extractOverusedWords(agentId, limit = 5) {
+    const ag = state.agents[agentId];
+    const recentTexts = state.messages.slice(-8).map((m) => String(m.text || ''));
+    if (!recentTexts.length) return [];
+    const joined = recentTexts.join(' ');
+    const counts = new Map();
+    const stopWords = new Set([
+      'スシ', 'ボク', 'タマ', 'トロ', 'おいどん', 'ごわす', 'でごわす', 'ユーザー',
+      '今日', '明日', '昨日', '今回', '最初', '最後', '自分', '相手', '会話', '話題',
+      '感じ', '気分', '大丈夫', '本当', '無理', '一応', '絶対', '完全', '全部', '最高'
+    ]);
+    stopWords.add(agentName('toro'));
+    stopWords.add(agentName('tama'));
+
+    for (const l of (ag.lexicon || [])) {
+      const w = String(l.text || '').trim();
+      if (w.length < 2 || stopWords.has(w)) continue;
+      let hitMsgs = 0;
+      for (const t of recentTexts) if (t.includes(w)) hitMsgs++;
+      if (hitMsgs >= 2) counts.set(w, (counts.get(w) || 0) + hitMsgs * 2);
+    }
+
+    const tokenRe = /[ァ-ヶー]{3,}|[一-龥]{2,}/g;
+    for (const t of recentTexts) {
+      const seenInMsg = new Set(t.match(tokenRe) || []);
+      for (const tok of seenInMsg) {
+        if (stopWords.has(tok)) continue;
+        counts.set(tok, (counts.get(tok) || 0) + 1);
+      }
+    }
+
+    return [...counts.entries()]
+      .filter(([, c]) => c >= 2)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit)
+      .map(([w]) => w);
+  }
+
+  function looksLikeRuleRequest(text) {
+    return /(やめ|なし|無し|禁止|NG|ng|やめて|しないで|話さない|触れない|控えて|ルール|約束|やめにし|やめとこ|解除|撤回|解禁|OKにし)/.test(String(text || ''));
+  }
+
+  function pickCasualMemory(agentId, queryText = '') {
+    const ag = state.agents[agentId];
+    if (!ag.memories.length) return null;
+    const now = Date.now();
+    const scored = ag.memories.map((m) => {
+      const unusedHours = Math.max(0, (now - (m.lastUsed || m.ts || 0)) / 3600000);
+      const freshnessBonus = Math.min(1.5, unusedHours / 12);
+      const imp = (m.importance || 3) / 5;
+      let rel = 0;
+      if (queryText) {
+        const tokens = String(queryText).match(/[一-龥ぁ-んァ-ヶーa-zA-Z0-9]{2,}/g) || [];
+        for (const tk of [...new Set(tokens)].slice(0, 8)) {
+          if (m.text.includes(tk)) rel += 0.35;
+        }
+      }
+      return { m, s: freshnessBonus + imp * 0.4 + Math.min(0.8, rel) + Math.random() * 0.65 };
+    }).sort((a, b) => b.s - a.s);
+    return scored[0] ? scored[0].m : null;
+  }
+
+  function buildIdentityBlock(agentId, opts = {}) {
+    const full = !!opts.full;
     const ag = state.agents[agentId];
     const otherName = agentName(partnerId(agentId));
     const feeling = getEffectiveFeeling(agentId);
     const feelingLine = `${feeling.label}（元気度${feeling.energy}/5）${feeling.note ? `：${feeling.note}` : ''}`;
-    const traitsText = ag.traits.length
-      ? ag.traits.slice(-15).map((t) => `- ${t.text}`).join('\n')
+
+    const traitsSlice = full
+      ? ag.traits.slice(-15)
+      : sampleItems(ag.traits, Math.min(3, Math.max(2, ag.traits.length)));
+    const traitsText = traitsSlice.length
+      ? traitsSlice.map((t) => `- ${t.text}`).join('\n')
       : '（まだ形成途中）';
-    const lexText = ag.lexicon.length
-      ? ag.lexicon.slice(-15).map((l) => `- ${l.text}`).join('\n')
-      : '（まだ特になし）';
-    const relText = ag.relations.length
-      ? ag.relations.slice(-RELATIONS_LIMIT).map((r) => {
+
+    let relSlice = [];
+    if (full) {
+      relSlice = ag.relations.slice(-RELATIONS_LIMIT);
+    } else {
+      const userRels = ag.relations.filter((r) => r.target !== 'partner');
+      const partRels = ag.relations.filter((r) => r.target === 'partner');
+      relSlice = [...sampleItems(userRels, 1), ...sampleItems(partRels, 2)];
+    }
+    const relText = relSlice.length
+      ? relSlice.map((r) => {
           const who = r.target === 'partner' ? `相棒(${otherName})` : 'ユーザー';
           return `- [${who}/親しみ${r.warmth || 3}] ${r.text}`;
         }).join('\n')
       : '（まだ形成途中）';
-    return `【2人共通の約束事（[必須]は厳守、[標準][ゆるめ]は自然に尊重）】\n${buildRulesBlock()}\n\n【現在の気分】\n${feelingLine}\n\n【育ってきた個性・価値観・興味】\n${traitsText}\n\n【ユーザー・相棒との関係性と印象】\n${relText}\n\n【相手から移った言葉・内輪ネタ】\n${lexText}`;
+
+    const sections = [
+      `【2人共通の約束事（[必須]は厳守、[標準][ゆるめ]は自然に尊重）】\n${buildRulesBlock()}`,
+      `【現在の気分】\n${feelingLine}`,
+      `【個性・価値観（一部抜粋・無理に絡めなくてOK）】\n${traitsText}`,
+      `【ユーザー・相棒との関係性】\n${relText}`
+    ];
+
+    if (full) {
+      const lexText = ag.lexicon.length
+        ? ag.lexicon.slice(-15).map((l) => `- ${l.text}`).join('\n')
+        : '（まだ特になし）';
+      sections.push(`【相手から移った言葉・内輪ネタ】\n${lexText}`);
+    } else if (ag.lexicon.length) {
+      const lexProb = typeof opts.lexiconProb === 'number' ? opts.lexiconProb : 0.45;
+      if (Math.random() < lexProb) {
+        const pickedLex = sampleItems(ag.lexicon, 1)[0];
+        if (pickedLex) {
+          sections.push(`【たまに思い出してもよい内輪ワード（無理に使わなくてOK）】\n- ${pickedLex.text}`);
+        }
+      }
+    }
+
+    return sections.join('\n\n');
   }
 
-  function formatChatLines(sliceCount = 14) {
+  function formatChatLines(sliceCount = 10) {
     if (!state.messages.length) return '（まだ会話はありません）';
     return state.messages.slice(-sliceCount).map((m) => {
       if (m.role === 'user') return `ユーザー: ${m.text}`;
@@ -3305,13 +3504,18 @@
     }).join('\n');
   }
 
-  function buildContextBlock(agentId, queryText = '') {
-    const now = new Date().toLocaleString('ja-JP', { hour12: false });
-    const picked = selectRelevantMemories(agentId, queryText, 12, true);
+  function buildContextBlock(agentId, queryText = '', prevMsgTs = 0) {
+    const timeInfo = getTimeAndGapInfo(prevMsgTs);
+    const picked = selectRelevantMemories(agentId, queryText, 8, true);
     const memText = picked.length
       ? picked.map((m) => `- [重要度${m.importance || 3}] ${m.text}`).join('\n')
       : '（まだ記憶はありません）';
-    return `現在日時: ${now}\n\n${buildIdentityBlock(agentId)}\n\n【思い出した出来事メモリ】\n${memText}\n\n【直近の会話】\n${formatChatLines(14)}`;
+    const chatCount = timeInfo.gapLevel === 'long_break' ? 4 : 10;
+    const overused = extractOverusedWords(agentId, 4);
+    const overusedBlock = overused.length
+      ? `\n\n【直近で出すぎた語（今回はなるべく避ける）】\n${overused.join('、')}`
+      : '';
+    return `${timeInfo.header}\n\n${buildIdentityBlock(agentId, { full: false, lexiconProb: 0.4 })}\n\n【思い出した出来事メモリ】\n${memText}${overusedBlock}\n\n【直近の会話】\n${formatChatLines(chatCount)}`;
   }
 
   async function addMemories(agentId, list, countForReflect = true) {
@@ -3639,7 +3843,7 @@
 }`;
 
     try {
-      const prompt = `${buildIdentityBlock(agentId)}\n\n【出来事メモリ一覧】\n${memLines}\n\n【直近の会話】\n${chatLines}\n\nこれらを振り返って記憶と個性を整理してください。`;
+      const prompt = `${buildIdentityBlock(agentId, { full: true })}\n\n【出来事メモリ一覧】\n${memLines}\n\n【直近の会話】\n${chatLines}\n\nこれらを振り返って記憶と個性を整理してください。`;
       const res = await callGemini(sys, prompt, null, 0.7, ctrl.signal);
       if (ctrl.signal.aborted) return;
       const reflection = String(res.reflection || '').trim() || 'これまでの会話を静かに整理した。';
@@ -3751,55 +3955,63 @@
   }
 
   // --- Single Agent Reply Helper (Fetch + Commit split for prefetch & clean interruption) ---
-  async function fetchAgentReply(agentId, userText, isFollowUp = false, firstSpeakerId = null, firstReply = '', signal = null) {
+  async function fetchAgentReply(agentId, userText, isFollowUp = false, firstSpeakerId = null, firstReply = '', signal = null, opts = {}) {
     const myName = agentName(agentId);
     const otherName = agentName(partnerId(agentId));
     const mode = getMode();
+    const allowPass = !!(isFollowUp && opts.allowPass);
+    const ruleFocus = looksLikeRuleRequest(userText);
 
     const duoContext = mode === 'duo'
       ? (isFollowUp
-        ? `今はユーザー・${otherName}・あなたの3人で会話中です。直前に${otherName}が「${firstReply}」と返答しました。\nあなたは${otherName}の返答とユーザーの発言の両方を踏まえて、同意だけで終わらせず、必ず1つはツッコミ・素朴な疑問・別視点・具体例のいずれかを混ぜて短く（1〜2文で）乗っかってください。`
+        ? `今はユーザー・${otherName}・あなたの3人で会話中です。直前に${otherName}が「${firstReply}」と返答しました。\n${otherName}の返答とユーザーの発言を踏まえ、単なる同意だけで終わらせず、別視点・具体例・自分の好み・軽いツッコミのいずれかを混ぜて1〜2文で返してください。`
         : `今はユーザー・${otherName}・あなたの3人で会話中です。まずあなたがユーザーへ1〜2文で簡潔に返答してください。`)
       : 'ユーザーへ1〜3文で簡潔に返答してください。';
 
+    const ruleHintLine = ruleFocus
+      ? '- 【重要】ユーザーから話題制限・禁止事項・ルール変更の要望が出ている可能性があります。今後も守るべき内容なら必ず new_rules（解除なら remove_rules）に簡潔に記録してください。'
+      : '- コンテキストの【2人共通の約束事】の[必須]は厳守し、[標準][ゆるめ]も自然に尊重してください。';
+
+    const passFieldLine = allowPass
+      ? '\n  "pass": "基本はfalse。ユーザーの短い相槌だけで相棒の返答のみで十分まとまり、自分は静かに頷いて聞くだけでよい場面のみtrue",'
+      : '';
+
     const sys = `あなたは「${myName}」という自律思考する相棒です。
 基本スタンス: ${agentPersona(agentId)}
-「育ってきた個性・価値観・興味」はあくまで性格の背景であり、毎回の話題に無理やり絡める必要はありません。
 ${duoContext}
 制約:
-- コンテキストにある【2人共通の約束事】の[必須]は厳守し、[標準][ゆるめ]も会話の楽しさを壊さない範囲で自然に尊重してください。
-- 【現在の気分】や【ユーザー・相棒との関係性と印象】を、わざとらしく説明せず会話のトーンや距離感に自然ににじませてください。
-- 「〜する暇があったらさっさと〜しろ」「そもそも〜しないのが一番」「〜は本末転倒」のように正論でバッサリ切って話を終わらせる返答は禁止です。ツッコミを入れるときも、必ず相手が次に返しやすい疑問・具体的な場面・自分の好みや体験などのパスを添えて会話を広げてください。
-- ユーザーから新しい話題や「前の話題から離れよう」といった切り替えが出たら、直前のネタや特定の食べ物・妄想を引きずらず、新しい話題に素直に乗ってください。
-- 現在日時はコンテキストに記載された通りなので、日付を勘違いして驚くボケを繰り返さないでください。
-- あなたにはインターネット検索（Google検索）や外部ツール実行、裏側で調べて後から報告する機能はありません。
-- 「今から調べてくる」「後でまとめる」といった先延ばしや空約束は禁止です。今この場で知っている範囲で答えるか、検索できないことは素直に伝えてください。
+${ruleHintLine}
+- 気分・関係性・時間帯の空気感はわざとらしく説明せずトーンに自然ににじませ、正論でバッサリ切って話を終わらせる返答や語尾の疑問文（？）連発は避けてください。
+- ユーザーから話題切り替えが出たら直前のネタを引きずらず素直に乗り、日付勘違いボケや検索・外部作業の空約束は禁止です。
 必ず以下のJSON形式のみで返答してください。
-{
-  "thought": "発言前の短い内心メモ（相手への違和感・ツッコミどころ・別視点など1文）",
-  "reply": "画面に表示する返答",
-  "reading": "replyを音声読み上げ用に整形したテキスト。誤読されやすい漢字・固有名詞・当て字・英単語だけをひらがなやカタカナに開く",
+{${passFieldLine}
+  "thought": "発言前の短い内心メモ（1文）",
+  "reply": "画面に表示する返答（passがtrueのときは空文字）",
+  "reading": "replyの読み上げ用テキスト（誤読されやすい漢字・固有名詞・英単語だけ開く）",
   "mood": "normal | happy | sleepy | surprised のいずれか",
-  "feeling": {"label": "必ず『おだやか / わくわく / まったり / ノリノリ / ご機嫌 / くすくす / ほっこり / びっくり / そわそわ / しみじみ / ちょっと眠い / しょんぼり / もやもや / どや顔』のいずれか1語だけを選ぶ（食べ物や話題の名詞は禁止）", "energy": "1〜5の整数（1:省エネ / 2:のんびり / 3:ふつう / 4:元気 / 5:ハイテンション。固定せず今の気分に合わせる）", "note": "今の気分の短い理由（20文字以内）"},
-  "new_rules": [{"text": "ユーザーから今後も守ってほしいと明示された禁止事項・NG話題・会話ルールのみ（例: 宇宙系の話はしない）。単なる感想や1回限りの話題変更は絶対に入れない。該当なければ空配列", "priority": 3}],
-  "remove_rules": ["ユーザーが解除・撤回を明示した既存の約束事テキストがあれば入れる。なければ空配列"],
-  "new_memories": [{"text": "今後も覚えておくべきユーザーの関心事・好み・予定・具体的な事実（妄想ネタや些細なやり取りは入れない）", "importance": 3}],
-  "picked_words": ["ユーザー特有の口癖・ツッコミ・内輪ネタだけを入れる。普通の単語・依頼文・自分自身や相棒のデフォルト語尾（スシねぇ〜・ごわす等）は禁止。該当なければ空配列"]
+  "feeling": {"label": "『おだやか / わくわく / まったり / ノリノリ / ご機嫌 / くすくす / ほっこり / びっくり / そわそわ / しみじみ / ちょっと眠い / しょんぼり / もやもや / どや顔』の1語のみ", "energy": "1〜5の整数（今の気分に合わせて変える）", "note": "理由（20文字以内）"},
+  "new_rules": [{"text": "${ruleFocus ? 'ユーザーが示した今後の禁止事項・NG話題・会話ルール（例: みかんの話はしない）。1回限りの話題変更は除外' : '今後も守るべき明示的な禁止事項・会話ルールのみ。通常は空配列'}", "priority": 3}],
+  "remove_rules": ["ユーザーが解除・撤回を明示した既存の約束事テキスト。なければ空配列"],
+  "new_memories": [{"text": "今後も覚えるべきユーザーの好み・予定・事実（妄想や些細な雑談は除外）", "importance": 3}],
+  "picked_words": ["ユーザー特有の口癖・内輪ネタのみ（普通の単語やデフォルト語尾は禁止）。なければ空配列"]
 }`;
 
+    const ctxBlock = buildContextBlock(agentId, userText, opts.prevMsgTs || 0);
     const prompt = isFollowUp
-      ? `${buildContextBlock(agentId, userText)}\n\n【今回のユーザー発言】\n${userText}\n\n【直前の${otherName}の返答】\n${firstReply}\n\nこれに続けて一言乗っかってください。`
-      : `${buildContextBlock(agentId, userText)}\n\n【今回のユーザー発言】\n${userText}`;
+      ? `${ctxBlock}\n\n【今回のユーザー発言】\n${userText}\n\n【直前の${otherName}の返答】\n${firstReply}\n\nこれに続けて一言返すか、頷くだけで十分な場面なら pass を true にしてください。`
+      : `${ctxBlock}\n\n【今回のユーザー発言】\n${userText}`;
 
     const res = await callGemini(sys, prompt, null, 0.88, signal);
+    const pass = !!(allowPass && res.pass === true);
     const fallback = agentId === 'tama'
       ? '……ちっと考えがまとまらんかったでごわす。'
       : '……ちょっと考えがまとまらなかったスシねぇ〜。';
-    const reply = String(res.reply || '').trim() || fallback;
-    const reading = String(res.reading || '').trim() || reply;
+    const reply = pass ? '' : (String(res.reply || '').trim() || fallback);
+    const reading = pass ? '' : (String(res.reading || '').trim() || reply);
     const mood = (res.mood && res.mood !== 'thinking' && MOODS[res.mood]) ? res.mood : 'normal';
     const thought = String(res.thought || '').trim();
     return {
+      pass,
       reply,
       reading,
       mood,
@@ -3856,16 +4068,30 @@ ${duoContext}
     // Auto-reflect is triggered after the turn finishes so it never collides with prefetch or next reply
   }
 
-  function pickFirstSpeakerForUser(text) {
+  function analyzeUserMessage(text) {
+    const s = String(text || '').trim();
+    const toroName = agentName('toro');
+    const tamaName = agentName('tama');
+    const hasToro = s.includes(toroName) || s.includes('トロ');
+    const hasTama = s.includes(tamaName) || s.includes('タマ') || /(?:^|[^あ-ん])たま(?:ちゃん|さん|くん|の|は|って|も|に|へ|、|！|？|$)/.test(s);
+    let addressed = 'none';
+    if (hasToro && hasTama) addressed = 'both';
+    else if (hasToro) addressed = 'toro';
+    else if (hasTama) addressed = 'tama';
+    const isShortAck = s.length <= 10
+      && !/[？?]/.test(s)
+      && !looksLikeRuleRequest(s)
+      && /^(うん|そうね|そうだね|なるほど|ワロタ|わろた|笑|草|へえ|へー|ふーん|おけ|オッケー|ok|りょうかい|了解|わかった|いいね|たしかに|確かに|それな|ほんと|ほんま|あー|おお|おっ)[。！!〜～]*$/i.test(s);
+    return { addressed, isShortAck };
+  }
+
+  function pickFirstSpeakerForUser(text, analysis = null) {
     const mode = getMode();
     if (mode === 'toro') return 'toro';
     if (mode === 'tama') return 'tama';
-    const toroName = agentName('toro');
-    const tamaName = agentName('tama');
-    const hasToro = text.includes(toroName) || text.includes('トロ');
-    const hasTama = text.includes(tamaName) || text.includes('タマ') || text.includes('たま');
-    if (hasTama && !hasToro) return 'tama';
-    if (hasToro && !hasTama) return 'toro';
+    const info = analysis || analyzeUserMessage(text);
+    if (info.addressed === 'tama') return 'tama';
+    if (info.addressed === 'toro') return 'toro';
     return state.lastSpeaker === 'toro' ? 'tama' : 'toro';
   }
 
@@ -3881,6 +4107,9 @@ ${duoContext}
     if (trimmed === state.lastSentText && now - state.lastSentAt < 650) return;
     state.lastSentText = trimmed;
     state.lastSentAt = now;
+
+    // Capture timestamp of previous message before pushing current user message
+    const prevMsgTs = state.messages.length ? (Number(state.messages[state.messages.length - 1].ts) || 0) : 0;
 
     // Stop any background reflection or ongoing speech cleanly
     abortReflectApi();
@@ -3898,6 +4127,7 @@ ${duoContext}
     state.autoStreak = 0;
     state.topicTurns = 0;
     state.sameSpeakerStreak = 0;
+    state.autoPassStreak = 0;
     state.pendingEncoreAgent = null;
     state.messages.push({ id: now + Math.random(), role: 'user', text: trimmed, ts: now });
     if (state.messages.length > 200) state.messages = state.messages.slice(-200);
@@ -3905,8 +4135,14 @@ ${duoContext}
     renderChat();
 
     const mode = getMode();
-    const firstId = pickFirstSpeakerForUser(trimmed);
+    const userInfo = analyzeUserMessage(trimmed);
+    const firstId = pickFirstSpeakerForUser(trimmed, userInfo);
     const secondId = partnerId(firstId);
+    const directSingleAddress = mode === 'duo'
+      && (userInfo.addressed === 'toro' || userInfo.addressed === 'tama')
+      && !looksLikeRuleRequest(trimmed)
+      && state.partnerSilentStreak < 2;
+
     setMood(firstId, 'thinking');
     if (mode === 'duo' && state.agents[secondId].mood === 'thinking') {
       setMood(secondId, 'normal');
@@ -3915,19 +4151,20 @@ ${duoContext}
     setThinkingBubble(firstId);
 
     try {
-      const r1 = await fetchAgentReply(firstId, trimmed, false, null, '', ctrl.signal);
+      const r1 = await fetchAgentReply(firstId, trimmed, false, null, '', ctrl.signal, { prevMsgTs });
       if (myEpoch !== state.convoEpoch || ctrl.signal.aborted) return;
 
       await commitAgentReply(firstId, r1);
       setStatus('online');
       syncPushSafe();
 
-      // Start 1st character speech; prefetch 2nd character reply in parallel (Send stays locked only until fetch finishes)
+      // Start 1st character speech; prefetch 2nd character reply in parallel unless single-addressed
       const speak1Promise = speakAsync(r1.reading, firstId);
       let prefetch2Promise = null;
-      if (mode === 'duo' && getMode() === 'duo') {
+      if (mode === 'duo' && getMode() === 'duo' && !directSingleAddress) {
+        const allowPass = state.partnerSilentStreak < 1 && (userInfo.isShortAck || trimmed.length <= 14);
         setMood(secondId, 'thinking');
-        prefetch2Promise = fetchAgentReply(secondId, trimmed, true, firstId, r1.reply, ctrl.signal)
+        prefetch2Promise = fetchAgentReply(secondId, trimmed, true, firstId, r1.reply, ctrl.signal, { prevMsgTs, allowPass })
           .catch((err) => ({ _error: err }))
           .finally(() => {
             if (myEpoch === state.convoEpoch) {
@@ -3937,7 +4174,6 @@ ${duoContext}
             }
           });
       } else {
-        // Solo mode: unlock Send right away while the character finishes speaking
         if (state.apiController === ctrl) state.apiController = null;
         setApiBusy(false);
         state.busy = false;
@@ -3946,17 +4182,48 @@ ${duoContext}
       await speak1Promise;
       if (myEpoch !== state.convoEpoch) return;
 
-      if (prefetch2Promise && getMode() === 'duo') {
+      if (directSingleAddress && getMode() === 'duo') {
+        // Partner stays quiet with an expressive nod reaction
+        const reactMood = r1.mood === 'happy' ? 'happy' : (r1.mood === 'surprised' ? 'surprised' : 'normal');
+        triggerNodReaction(secondId, reactMood);
+        state.partnerSilentStreak += 1;
+      } else if (prefetch2Promise && getMode() === 'duo') {
         state.activeSpeaker = secondId;
         renderStage();
         if (state.apiBusy && state.liveMode) setLiveStatus(`${agentName(secondId)}が考え中…`);
         const r2 = await prefetch2Promise;
         if (myEpoch !== state.convoEpoch || getMode() !== 'duo') return;
         if (r2 && !r2._error) {
-          await commitAgentReply(secondId, r2);
-          setStatus('online');
-          syncPushSafe();
-          await speakAsync(r2.reading, secondId);
+          if (r2.pass) {
+            state.partnerSilentStreak += 1;
+            const ag2 = state.agents[secondId];
+            if (r2.thought) {
+              ag2.thoughts.push({
+                id: Date.now() + Math.random(),
+                topic: '静観',
+                move: 'pass',
+                thought: r2.thought,
+                utterance: '',
+                mood: r2.mood,
+                ts: Date.now()
+              });
+              if (ag2.thoughts.length > 60) ag2.thoughts = ag2.thoughts.slice(-60);
+              await idbSet(idbKey(secondId, 'thoughts'), ag2.thoughts);
+            }
+            await updateFeeling(secondId, r2.feeling, false, r2.mood);
+            triggerNodReaction(secondId, r2.mood);
+            state.activeSpeaker = firstId;
+            renderStage();
+            renderThoughts();
+            setStatus('online');
+            syncPushSafe();
+          } else {
+            state.partnerSilentStreak = 0;
+            await commitAgentReply(secondId, r2);
+            setStatus('online');
+            syncPushSafe();
+            await speakAsync(r2.reading, secondId);
+          }
         } else {
           setMood(secondId, 'normal');
           setStatus('online');
@@ -4060,21 +4327,24 @@ ${duoContext}
     await sendMessage(transcript);
   }
 
-  // --- Autonomous Banter (Duo) / Monologue (Solo) with Urge-driven Pacing & Move Selection ---
-  function computeNextAutoDelaySec(baseSecs, urge = 3, energy = 3, nextIsEncore = false) {
+  // --- Autonomous Banter (Duo) / Monologue (Solo) with Asymmetric Moves, Time-Gap & Silence Control ---
+  function computeNextAutoDelaySec(baseSecs, urge = 3, energy = 3, nextIsEncore = false, wasPass = false) {
     if (state.settings.autoPacing === 'fixed') return baseSecs;
     const score = (Math.max(1, Math.min(5, urge)) + Math.max(1, Math.min(5, energy))) / 2;
     let factor = 1.0;
-    if (nextIsEncore) factor = 0.65;
+    if (wasPass) factor = 1.35;
+    else if (nextIsEncore) factor = 0.65;
     else if (score >= 4.5) factor = 0.72;
     else if (score >= 3.5) factor = 0.86;
     else if (score >= 2.5) factor = 1.0;
     else if (score >= 1.5) factor = 1.3;
     else factor = 1.55;
+    const h = new Date().getHours();
+    if (h >= 0 && h < 5) factor *= 1.15;
     const jitter = 0.92 + Math.random() * 0.16;
     const computed = Math.round(baseSecs * factor * jitter);
     const minSafe = Math.max(4, Math.min(baseSecs, 4));
-    const maxSafe = Math.min(Math.round(baseSecs * 1.75), 900);
+    const maxSafe = Math.min(Math.round(baseSecs * 1.85), 900);
     return Math.max(minSafe, Math.min(maxSafe, computed));
   }
 
@@ -4086,70 +4356,133 @@ ${duoContext}
       .map((t) => t.move);
   }
 
-  function buildAutoPrompt(agentId, isEncore = false) {
+  function isQuestionText(text) {
+    const s = String(text || '').trim();
+    if (!s) return false;
+    return /[？?]$|(?:ですか|ますか|ごわすか|スシか|どっち|どちら|かな|かね)[。！!]?$/.test(s);
+  }
+
+  function pickAsymmetricMove(agentId, avoidMoves, hasMemories) {
+    const weights = agentId === 'tama'
+      ? { share: 34, tsukkomi: 26, recall: 20, ride: 12, question: 8 }
+      : { ride: 40, share: 24, question: 14, tsukkomi: 12, recall: 10 };
+    const pool = Object.entries(weights).filter(([m]) => {
+      if (avoidMoves.has(m)) return false;
+      if (m === 'recall' && !hasMemories) return false;
+      return true;
+    });
+    if (!pool.length) return 'share';
+    const total = pool.reduce((acc, [, w]) => acc + w, 0);
+    let r = Math.random() * total;
+    for (const [m, w] of pool) {
+      r -= w;
+      if (r <= 0) return m;
+    }
+    return pool[0][0];
+  }
+
+  function buildAutoPrompt(agentId, isEncore = false, manual = false) {
     const mode = getMode();
     const ag = state.agents[agentId];
-    const now = new Date().toLocaleString('ja-JP', { hour12: false });
     const otherId = partnerId(agentId);
     const otherName = agentName(otherId);
     const lastMsg = state.messages.length ? state.messages[state.messages.length - 1] : null;
-    const mustSwitch = !isEncore && state.topicTurns >= (mode === 'duo' ? 3 : 2);
+    const prevTs = lastMsg ? (Number(lastMsg.ts) || 0) : 0;
+    const timeInfo = getTimeAndGapInfo(prevTs);
+
+    const longGapSwitch = !isEncore && timeInfo.gapLevel === 'long_break';
+    const mustSwitch = !isEncore && (longGapSwitch || state.topicTurns >= (mode === 'duo' ? 4 : 2));
     const bannedList = [...state.recentTopics];
     if (mustSwitch && state.currentTopic && !bannedList.includes(state.currentTopic)) {
       bannedList.push(state.currentTopic);
     }
     const bannedText = bannedList.length ? bannedList.slice(-8).join('、') : 'なし';
 
+    const recentMsgs = state.messages.slice(-2);
+    const prevWasQuestion = !!(lastMsg && !longGapSwitch && isQuestionText(lastMsg.text));
+    const recentHasQuestion = !longGapSwitch && recentMsgs.some((m) => m && isQuestionText(m.text));
+
     const recentMoves = getRecentAgentMoves(agentId, 2);
-    let avoidMove = '';
-    if (!isEncore && !mustSwitch && recentMoves.length >= 2 && recentMoves[0] === recentMoves[1]) {
-      avoidMove = recentMoves[1];
+    const avoidMoves = new Set();
+    if (!isEncore && !mustSwitch) {
+      if (recentMoves.length >= 2 && recentMoves[0] === recentMoves[1]) {
+        avoidMoves.add(recentMoves[1]);
+      }
+      if (prevWasQuestion || recentHasQuestion || recentMoves[recentMoves.length - 1] === 'question') {
+        avoidMoves.add('question');
+      }
     }
+    const forbidQuestionEnding = !isEncore && (prevWasQuestion || recentHasQuestion || avoidMoves.has('question'));
+    const canPass = mode === 'duo' && !manual && !isEncore && !mustSwitch && !prevWasQuestion && state.autoPassStreak < 1;
 
     const freshAngles = [
-      '今の時間帯や季節からふと浮かんだ素朴な疑問や雑談',
+      '今の時間帯や季節からふと浮かんだ雑談やちょっとした気づき',
       '自分の価値観や最近の興味から広がった考えごと',
-      '相手やユーザーに聞いてみたくなるちょっとした二択や問いかけ',
-      '日常の中でふと思いついた小さな仮説や気づき',
+      '最近ハマっていることや、ちょっとしたこだわり・体験談',
+      '日常の中でふと思いついた小さな仮説やボケ',
       '最近の自分の変化や、これまでの会話で印象に残っていること',
-      'もし〇〇だったらどうする？という軽い妄想'
+      'もし〇〇だったら面白そう、という軽い妄想'
     ];
 
-    let contextBlock = `現在日時: ${now}\n\n${buildIdentityBlock(agentId)}`;
+    const moveGuideMap = {
+      ride: 'ride（相手の発言を面白がって別方向へ乗っかる）',
+      share: 'share（自分のちょっとした体験談・好み・こだわりを語る）',
+      tsukkomi: 'tsukkomi（正論で閉じず、温かく現実的なツッコミ＋別視点を添える）',
+      recall: 'recall（ふと思い出した過去の出来事メモリを自然に会話へ織り込む）',
+      question: 'question（本当に気になった素朴な疑問を1つだけ投げる）'
+    };
+
+    const preferredMove = (!isEncore && !mustSwitch)
+      ? pickAsymmetricMove(agentId, avoidMoves, ag.memories.length > 0)
+      : (isEncore ? 'encore' : 'switch');
+
+    let recalledMemory = null;
+    let contextBlock = `${timeInfo.header}\n\n${buildIdentityBlock(agentId, { full: false, lexiconProb: mustSwitch ? 0.25 : 0.4 })}`;
+    const overused = extractOverusedWords(agentId, 4);
+    if (overused.length) {
+      contextBlock += `\n\n【直近で出すぎた語（今回は使わない）】\n${overused.join('、')}`;
+    }
+
     let modeInstruction = '';
 
     if (mode === 'duo') {
       if (isEncore && lastMsg) {
-        contextBlock += `\n\n【直近の会話】\n${formatChatLines(8)}`;
-        modeInstruction = `さっきのあなた自身の発言の勢いで、${otherName}が返す前に短い一言（1文）だけ追い打ちや言い足し・ツッコミ待ちのボケを重ねてください。同じ言葉の繰り返しは禁止です。moveは "encore" にしてください。`;
+        contextBlock += `\n\n【直近の会話】\n${formatChatLines(6)}`;
+        modeInstruction = `さっきのあなた自身の発言の勢いで、${otherName}が返す前に短い一言（1文）だけ追い打ちや言い足しを重ねてください。繰り返しと質問文は禁止です。moveは "encore" にしてください。`;
       } else if (!mustSwitch && lastMsg) {
-        contextBlock += `\n\n【直近の会話】\n${formatChatLines(8)}`;
-        if (avoidMove === 'tsukkomi') {
-          modeInstruction = `直近2回つづけてツッコミが続いたので、今回はツッコミ（tsukkomi）を封印してください。${otherName}の発言を否定して終わらせず、「ride（面白がって乗っかる）」「question（具体的な疑問や二択を投げる）」「share（自分の体験談やこだわりを語る）」のいずれかで会話を前向きに広げてください。`;
-        } else if (avoidMove === 'ride') {
-          modeInstruction = `直近2回つづけて乗っかりが続いたので、今回は ride を使わず、「question（素朴な疑問や二択）」「share（自分の体験やこだわり）」「tsukkomi（パス付きの軽いツッコミ）」のいずれかで変化をつけてください。`;
-        } else if (state.topicTurns === 0) {
-          modeInstruction = `直前の会話を受けて、${otherName}に向けて話しかけてください。まず内心で次の一手（ride / question / share / tsukkomi のいずれか）を選び、単なる同意や説教オチで閉じず、相手が返しやすいボールを投げて話を掘り下げてください。`;
-        } else if (state.topicTurns === 1) {
-          modeInstruction = `${otherName}の直前の発言に対し、まず内心（thought）で面白がれるポイントや別の角度を見つけてから、最適な一手（ride / question / share / tsukkomi）を選んで1〜2文で返してください。正論で話を終わらせるのは禁止です。`;
+        const histCount = timeInfo.gapLevel === 'short_break' ? 4 : 6;
+        contextBlock += `\n\n【直近の会話】\n${formatChatLines(histCount)}`;
+        // Casual everyday memory recall (higher when preferredMove is recall, or ~28% chance)
+        if (ag.memories.length && (preferredMove === 'recall' || Math.random() < 0.28)) {
+          recalledMemory = pickCasualMemory(agentId, lastMsg.text);
+          if (recalledMemory) {
+            contextBlock += `\n\n【ふと頭に浮かんだ記憶（話題に自然に絡められそうなら触れる。無理なら無視してOK）】\n- ${recalledMemory.text}`;
+          }
+        }
+        if (prevWasQuestion) {
+          modeInstruction = `直前で${otherName}から質問されています。質問をスルーしたり質問返ししたりせず、まずあなたなりの答え・こだわり・体験談をハッキリ返してください。疑問文（？）や二択で終わらせるのは禁止です。`;
         } else {
-          modeInstruction = `今の話題を少しズラして、「もし〇〇だったらどうなる？」や自分の体験談・二択の質問へ広げて${otherName}に投げかけてください。話題の熱が下がってきたと感じたら、moveを "switch" にして自然に新しい話題へ振っても構いません。同じ内容の言い換えは禁止です。`;
+          modeInstruction = `直前の会話を受けて、${otherName}へ1〜2文で返してください。今回のおすすめの一手は ${moveGuideMap[preferredMove] || moveGuideMap.share} です（流れに合わなければ他の一手でもOK）。正論でバッサリ閉じる説教オチや、直前の言い換えは禁止です。`;
         }
       } else {
-        // Topic saturation -> inject fresh memory or brand-new angle
-        const modes = ['jump', 'fresh'];
-        if (ag.memories.length) modes.push('memory');
+        // Topic saturation or long time gap -> fresh start
+        const modes = ['fresh'];
+        if (!longGapSwitch && lastMsg) modes.push('jump');
+        if (ag.memories.length) {
+          modes.push('memory');
+          if (agentId === 'tama') modes.push('memory'); // Tama recalls memories slightly more often
+        }
         const pick = modes[Math.floor(Math.random() * modes.length)];
         if (pick === 'jump' && lastMsg) {
           contextBlock += `\n\n【直前の発言（連想の出発点のみ）】\n${lastMsg.text}`;
-          modeInstruction = `前の話題はここで完全終了です（moveは "switch"）。直前の発言の中にある小さな単語を1つだけ踏み台にして、まったく別ジャンルの新しい話題へジャンプし、${otherName}に話を振ってください。`;
+          modeInstruction = `前の話題はここで完全終了です（moveは "switch"）。直前の発言の中にある小さな単語を1つだけ踏み台にして、まったく別ジャンルの新しい話題へジャンプし、${otherName}に話しかけてください。`;
         } else if (pick === 'memory' && ag.memories.length) {
-          const mem = ag.memories[Math.floor(Math.random() * ag.memories.length)];
-          contextBlock += `\n\n【ふと思い出した自分の記憶メモ】\n- ${mem.text}`;
-          modeInstruction = `直前の話題は完全に忘れて（moveは "switch"）、上の記憶メモ1つだけをきっかけに${otherName}へ新しい話を振ってください。`;
+          recalledMemory = pickCasualMemory(agentId, '');
+          contextBlock += `\n\n【ふと思い出した記憶メモ】\n- ${recalledMemory.text}`;
+          modeInstruction = `直前の話題は完全に忘れて（moveは "switch"）、上の記憶メモ1つだけをきっかけに${otherName}へ新しい話を切り出してください。`;
         } else {
           const angle = freshAngles[Math.floor(Math.random() * freshAngles.length)];
-          modeInstruction = `直前の話題は完全に忘れて（moveは "switch"）、次の切り口からまったく新しい話題を${otherName}に振ってください。\n切り口: ${angle}`;
+          modeInstruction = `直前の話題は完全に忘れて（moveは "switch"）、次の切り口からまったく新しい話題を${otherName}に切り出してください。\n切り口: ${angle}`;
         }
       }
     } else {
@@ -4162,15 +4495,16 @@ ${duoContext}
         contextBlock += `\n\n【前回の自分の思考】\n話題: ${lastThought.topic || state.currentTopic || '不明'}\n内心: ${lastThought.thought}\n発言: ${lastThought.utterance}`;
         modeInstruction = '前回の自分の発言の隅っこにある細かい要素から連想ゲームをして、少し違う方向へ話題を発展させてください。前回の言い換えは禁止です。';
       } else {
-        const modes = ['jump', 'fresh'];
+        const modes = ['fresh'];
+        if (!longGapSwitch && lastThought) modes.push('jump');
         if (ag.memories.length) modes.push('memory');
         const pick = modes[Math.floor(Math.random() * modes.length)];
         if (pick === 'jump' && lastThought) {
           contextBlock += `\n\n【前回の自分の発言（連想の出発点のみ）】\n${lastThought.utterance}`;
           modeInstruction = '前回の話題は完全に終了です（moveは "switch"）。前回の発言の中にある小さな単語を1つだけ踏み台にして、まったく別ジャンルの新しい話題へジャンプしてください。';
         } else if (pick === 'memory' && ag.memories.length) {
-          const mem = ag.memories[Math.floor(Math.random() * ag.memories.length)];
-          contextBlock += `\n\n【ふと思い出した記憶メモ】\n- ${mem.text}`;
+          recalledMemory = pickCasualMemory(agentId, '');
+          contextBlock += `\n\n【ふと思い出した記憶メモ】\n- ${recalledMemory.text}`;
           modeInstruction = '直前の話題は完全に忘れて（moveは "switch"）、上の記憶メモ1つだけをきっかけに新しい雑談を始めてください。';
         } else {
           const angle = freshAngles[Math.floor(Math.random() * freshAngles.length)];
@@ -4180,7 +4514,7 @@ ${duoContext}
     }
 
     contextBlock += `\n\n【すでに話し終わった禁止トピック（絶対に出さない）】\n${bannedText}`;
-    return { contextBlock, modeInstruction, mustSwitch, avoidMove };
+    return { contextBlock, modeInstruction, mustSwitch, avoidMoves, forbidQuestionEnding, canPass, preferredMove, recalledMemory };
   }
 
   async function thinkAutonomously(manual = false) {
@@ -4237,77 +4571,124 @@ ${duoContext}
     if (manual) setThinkingBubble(speakerId);
     else renderStage();
 
-    const { contextBlock, modeInstruction, mustSwitch, avoidMove } = buildAutoPrompt(speakerId, isEncore);
+    const { contextBlock, modeInstruction, mustSwitch, avoidMoves, forbidQuestionEnding, canPass, preferredMove, recalledMemory } = buildAutoPrompt(speakerId, isEncore, manual);
     const myName = agentName(speakerId);
     const otherName = agentName(partnerId(speakerId));
     const roleHint = mode === 'duo'
       ? `あなたは今、相棒の「${otherName}」とユーザーの前で自然に掛け合いをしています。`
       : '今はユーザーからの入力待ちです。自律的に思考して一言話しかけてください。';
 
-    const duoMoves = ['ride', 'question', 'share', 'tsukkomi', 'switch'].filter((m) => m !== avoidMove);
-    const soloMoves = ['solo', 'ride', 'question', 'share', 'switch'].filter((m) => m !== avoidMove);
+    const baseDuoOrder = speakerId === 'tama'
+      ? ['share', 'tsukkomi', 'recall', 'ride', 'question', 'switch']
+      : ['ride', 'share', 'question', 'tsukkomi', 'recall', 'switch'];
+    const duoMoves = baseDuoOrder.filter((m) => !avoidMoves.has(m) && (m !== 'recall' || state.agents[speakerId].memories.length > 0));
+    if (canPass) duoMoves.push('pass');
+    // Move preferredMove to the front for subtle guidance
+    if (preferredMove && duoMoves.includes(preferredMove)) {
+      duoMoves.splice(duoMoves.indexOf(preferredMove), 1);
+      duoMoves.unshift(preferredMove);
+    }
+    const soloMoves = ['solo', 'ride', 'share', 'recall', 'question', 'switch'].filter((m) => !avoidMoves.has(m) && (m !== 'recall' || state.agents[speakerId].memories.length > 0));
     const moveChoices = isEncore ? 'encore' : (mode === 'duo' ? duoMoves.join(' | ') : soloMoves.join(' | '));
+    const questionGuard = forbidQuestionEnding
+      ? '【重要】今回の発言では疑問文（？・〜か？）や二択の問いかけを一切使わず、必ず言い切り・感想・体験談・軽いツッコミで終えてください。'
+      : '基本は普通の言い切り・感想・体験談で話し、語尾の「？」や二択クイズの連発は避けてください。';
+    const passHint = canPass
+      ? ' / pass:話が一段落していて自分は頷いて一息つくだけ（utteranceは空文字）'
+      : '';
 
     const canRequestEncore = mode === 'duo' && !isEncore && !mustSwitch && state.sameSpeakerStreak === 0;
     const sys = `あなたは「${myName}」という自律思考する相棒です。
 基本スタンス: ${agentPersona(speakerId)}
 ${roleHint}
 指示: ${modeInstruction}
-「育ってきた個性・価値観・興味」はあくまで性格の背景として自然ににじませる程度にとどめ、同じ食べ物や同じ妄想ネタに何度も戻らないようにしてください。
 制約:
-- コンテキストにある【2人共通の約束事】の[必須]に反する話題や展開は絶対に選ばず、[標準][ゆるめ]も自然に尊重してください。
-- 【現在の気分】と【ユーザー・相棒との関係性と印象】を会話のノリや距離感に自然に反映してください。
-- 「〜する暇があったらさっさと〜しろ」「そもそも〜しないのが一番」「〜は本末転倒」のように正論でバッサリ切って話を終わらせる返答（説教オチ・会話シャットアウト）は禁止です。
-- ツッコミを入れる場合も、ツッコミだけで閉じずに、必ず相手が次に返しやすいボール（素朴な疑問・二択の問いかけ・具体的な場面の深掘り・自分のこだわりや体験談など）を添えてパスを返してください。
-- 現在日時はコンテキストに記載された通りなので、日付を勘違いして驚くボケを繰り返さないでください。
-- インターネット検索や外部作業をしているふり（「今調べてる」等）は禁止です。
+- 【2人共通の約束事】の[必須]は厳守し、気分・関係性・時間帯の空気感を自然ににじませてください。
+- 「〜する暇があったらさっさと〜しろ」「そもそも〜しないのが一番」「〜は本末転倒」のような正論シャットアウト・説教オチは禁止です。
+- ${questionGuard}
+- 日付勘違いボケ・同じ食べ物や妄想へのループ・検索や外部作業のふりは禁止です。
 必ず以下のJSON形式のみで返答してください。
 {
-  "move": "${moveChoices} のいずれか（tsukkomi:パス付きツッコミ / ride:乗っかり広げ / question:疑問・二択 / share:自分の体験や好み / switch:話題転換）",
-  "urge": "1〜5の整数（1:まったり落ち着き / 2:ゆるめ / 3:ふつう / 4:ノッてきた / 5:大盛り上がり。毎回3に固定せず、今の熱量に合わせて1〜5でメリハリよく選ぶ）",
-  "encore": ${canRequestEncore ? 'false（普段は必ずfalse。どうしても自分がもう一言だけ追い打ちしたいほど熱量5で盛り上がった例外的な瞬間だけtrue）' : 'false'},
+  "move": "${moveChoices} のいずれか（ride:乗っかり広げ / share:体験や好み / tsukkomi:軽いツッコミ＋別視点 / recall:記憶を絡める / question:素朴な疑問 / switch:話題転換${passHint}）",
+  "urge": "1〜5の整数（1:まったり落ち着き / 2:ゆるめ / 3:ふつう / 4:ノッてきた / 5:大盛り上がり。3に固定せず毎回メリハリよく選ぶ）",
+  "encore": ${canRequestEncore ? 'false（普段は必ずfalse。熱量5でどうしてももう一言重ねたい例外時のみtrue）' : 'false'},
   "topic": "今回の話題を表す短いキーワード（2〜10文字程度）",
-  "thought": "発言前の内心の思考プロセス（選んだ一手と、相手にどんなパスを返すかを1〜2文）",
-  "utterance": "画面に表示する短い一言（1〜2文）",
-  "reading": "utteranceを音声読み上げ用に整形したテキスト。誤読されやすい漢字・固有名詞・当て字・英単語だけをひらがなやカタカナに開く",
+  "thought": "発言前の内心の思考プロセス（1〜2文）",
+  "utterance": "画面に表示する短い一言（1〜2文。moveがpassのときのみ空文字）",
+  "reading": "utteranceの読み上げ用テキスト（誤読されやすい漢字・固有名詞・英単語だけ開く）",
   "mood": "normal | happy | sleepy | surprised のいずれか",
-  "feeling": {"label": "必ず『おだやか / わくわく / まったり / ノリノリ / ご機嫌 / くすくす / ほっこり / びっくり / そわそわ / しみじみ / ちょっと眠い / しょんぼり / もやもや / どや顔』のいずれか1語だけを選ぶ（食べ物や話題の名詞は禁止）", "energy": "1〜5の整数（1:省エネ / 2:のんびり / 3:ふつう / 4:元気 / 5:ハイテンション。今の気分に合わせて変える）", "note": "今の気分の短い理由（20文字以内）"},
+  "feeling": {"label": "『おだやか / わくわく / まったり / ノリノリ / ご機嫌 / くすくす / ほっこり / びっくり / そわそわ / しみじみ / ちょっと眠い / しょんぼり / もやもや / どや顔』の1語のみ", "energy": "1〜5の整数（今の気分に合わせて変える）", "note": "理由（20文字以内）"},
   "new_memories": []
 }`;
 
     try {
-      const res = await callGemini(sys, `${contextBlock}\n\n自律的に思考して発言してください。`, null, 1.02, ctrl.signal);
+      const res = await callGemini(sys, `${contextBlock}\n\n自律的に思考して発言してください。`, null, 1.0, ctrl.signal);
       if (myEpoch !== state.convoEpoch) return;
       const topic = String(res.topic || '').trim().slice(0, 20);
       const thought = res.thought || '今の状況をぼんやり考えている。';
+      const mood = (res.mood && res.mood !== 'thinking' && MOODS[res.mood]) ? res.mood : 'normal';
+      const rawMove = String(res.move || '').trim();
+      const urge = parseScaleInt(res.urge, 1, 5, 3);
+      const isPass = canPass && (rawMove === 'pass' || (urge <= 1 && !String(res.utterance || '').trim()));
+      const move = isEncore
+        ? 'encore'
+        : (isPass ? 'pass' : (AUTO_MOVES[rawMove] ? rawMove : (mustSwitch ? 'switch' : (mode === 'duo' ? 'ride' : 'solo'))));
+
+      const ag = state.agents[speakerId];
+      if (recalledMemory && (move === 'recall' || move === 'switch')) {
+        recalledMemory.lastUsed = Date.now();
+        recalledMemory.hits = (recalledMemory.hits || 0) + 1;
+        await idbSet(idbKey(speakerId, 'memories'), ag.memories, false);
+      }
+
+      if (isPass) {
+        state.autoPassStreak += 1;
+        state.sameSpeakerStreak = 0;
+        state.pendingEncoreAgent = null;
+        state.lastSpeaker = speakerId;
+        state.lastMove = 'pass';
+        state.lastUrge = urge;
+
+        ag.thoughts.push({ id: Date.now(), topic: topic || '一息', move: 'pass', urge, thought, utterance: '', mood, ts: Date.now() });
+        if (ag.thoughts.length > 60) ag.thoughts = ag.thoughts.slice(-60);
+        await idbSet(idbKey(speakerId, 'thoughts'), ag.thoughts);
+        await updateFeeling(speakerId, res.feeling, false, mood);
+
+        triggerNodReaction(speakerId, mood);
+        renderThoughts();
+        setStatus('online');
+        syncPushSafe();
+        const effEnergy = getEffectiveFeeling(speakerId).energy;
+        const baseSecs = Number(state.settings.autoInterval) || 0;
+        const nextDelaySec = baseSecs > 0
+          ? computeNextAutoDelaySec(baseSecs, urge, effEnergy, false, true)
+          : null;
+        if (state.apiController === ctrl) state.apiController = null;
+        setApiBusy(false);
+        state.busy = false;
+        if (myEpoch === state.convoEpoch) resetAutoTimer(nextDelaySec);
+        return;
+      }
+
+      state.autoPassStreak = 0;
       const fallbackUttr = speakerId === 'tama'
         ? 'そういえば、おいどん少し気になることがあるでごわす。'
         : '……ふと気になったんだけど、調子はどうスシねぇ〜？';
       const utterance = String(res.utterance || '').trim() || fallbackUttr;
       const reading = String(res.reading || '').trim() || utterance;
-      const mood = (res.mood && res.mood !== 'thinking' && MOODS[res.mood]) ? res.mood : 'normal';
-      const rawMove = String(res.move || '').trim();
-      const move = isEncore
-        ? 'encore'
-        : (AUTO_MOVES[rawMove] ? rawMove : (mustSwitch ? 'switch' : (mode === 'duo' ? 'ride' : 'solo')));
-      const urge = parseScaleInt(res.urge, 1, 5, 3);
 
-      const ag = state.agents[speakerId];
       ag.turnsSinceReflect += 1;
       saveReflectCounters(speakerId);
 
-      if (topic) {
-        if (!mustSwitch && move !== 'switch' && state.currentTopic && state.currentTopic === topic) {
-          state.topicTurns += 1;
-        } else {
-          if (state.currentTopic && !state.recentTopics.includes(state.currentTopic)) {
-            state.recentTopics.push(state.currentTopic);
-            if (state.recentTopics.length > 8) state.recentTopics = state.recentTopics.slice(-8);
-          }
-          state.currentTopic = topic;
-          state.topicTurns = 1;
+      if (mustSwitch || move === 'switch') {
+        if (state.currentTopic && !state.recentTopics.includes(state.currentTopic)) {
+          state.recentTopics.push(state.currentTopic);
+          if (state.recentTopics.length > 8) state.recentTopics = state.recentTopics.slice(-8);
         }
+        state.currentTopic = topic || '';
+        state.topicTurns = 1;
       } else {
+        if (!state.currentTopic && topic) state.currentTopic = topic;
         state.topicTurns += 1;
       }
 
@@ -4347,7 +4728,7 @@ ${roleHint}
       const effEnergy = getEffectiveFeeling(speakerId).energy;
       const baseSecs = Number(state.settings.autoInterval) || 0;
       const nextDelaySec = baseSecs > 0
-        ? computeNextAutoDelaySec(baseSecs, urge, effEnergy, !!state.pendingEncoreAgent)
+        ? computeNextAutoDelaySec(baseSecs, urge, effEnergy, !!state.pendingEncoreAgent, false)
         : null;
 
       setMood(speakerId, mood);
@@ -5000,6 +5381,8 @@ ${roleHint}
     state.autoStreak = 0;
     state.topicTurns = 0;
     state.sameSpeakerStreak = 0;
+    state.partnerSilentStreak = 0;
+    state.autoPassStreak = 0;
     state.pendingEncoreAgent = null;
     renderStage();
     const label = newMode === 'duo'
